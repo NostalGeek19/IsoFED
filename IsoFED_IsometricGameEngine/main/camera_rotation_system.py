@@ -9,7 +9,7 @@ class CameraRotationSystem:
         self._dragging = False
         self._drag_accum = 0.0   
 
-    # ------------------------------------------------------------------
+
     def start_drag(self):
         self._dragging = True
         self._drag_accum = 0.0
@@ -33,7 +33,7 @@ class CameraRotationSystem:
     def set_drag_threshold(self, pixels):
         self.drag_threshold = max(1.0, pixels)
 
-    # ------------------------------------------------------------------
+
     def rotate_step(self, steps=1):
         self.rotation_steps = (self.rotation_steps + steps) % 4
         return self.rotation_steps
@@ -53,7 +53,7 @@ class CameraRotationSystem:
     def get_cache_key(self):
         return self.rotation_steps
 
-    # ------------------------------------------------------------------
+
     def to_view_space(self, x, y):
         r = self.rotation_steps
         if r == 0:
@@ -62,7 +62,7 @@ class CameraRotationSystem:
             return y, -x
         elif r == 2:
             return -x, -y
-        else:  # r == 3
+        else:
             return -y, x
 
     def to_world_space(self, vx, vy):
@@ -73,10 +73,10 @@ class CameraRotationSystem:
             return -vy, vx
         elif r == 2:
             return -vx, -vy
-        else:  # r == 3
+        else:
             return vy, -vx
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         suffix = " (drag to rotate)" if self._dragging else ""
         return f"{self.get_angle_degrees()}°{suffix}"
