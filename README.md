@@ -363,7 +363,7 @@ changes needed anywhere else in the code.
 - [`numpy`](https://numpy.org/)
 
 ```bash
-pip install pygame numpy
+pip install pygame numpy moderngl glcontext
 ```
 
 No audio or image assets are required to run the project out of the box.
