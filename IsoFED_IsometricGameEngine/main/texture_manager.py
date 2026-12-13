@@ -61,20 +61,20 @@ class TextureManager:
         self.tree_search_dirs = tree_search_dirs or TREE_SEARCH_DIRS
         self.flower_search_dirs = flower_search_dirs or FLOWER_SEARCH_DIRS
         self.stone_search_dirs = stone_search_dirs or STONE_SEARCH_DIRS
-        self._raw_cache = {}       # biome_name -> pygame.Surface | _MISSING
-        self._diamond_cache = {}   # (biome_name, w, h) -> pygame.Surface (diamond, per-pixel alpha)
-        self._square_cache = {}    # (biome_name, size) -> pygame.Surface (for top-down mode)
-        self._grass_raw_cache = {}    # biome_name -> pygame.Surface | _MISSING
-        self._grass_scaled_cache = {}  # (biome_name, width_px) -> pygame.Surface
-        self._tree_raw_cache = {}    # biome_name -> pygame.Surface | _MISSING
-        self._tree_scaled_cache = {}  # (biome_name, width_px) -> pygame.Surface
-        self._stone_variants_by_biome = {}  # biome_name -> list of variant names
-        self._stone_paths = {}         # variant_name -> full path (across all biomes)
-        self._stone_raw_cache = {}    # variant_name -> pygame.Surface
-        self._stone_scaled_cache = {}  # (variant_name, width_px) -> pygame.Surface
-        self._flower_variants = None   # list of variant names, discovered lazily
-        self._flower_raw_cache = {}    # variant_name -> pygame.Surface
-        self._flower_scaled_cache = {}  # (variant_name, width_px) -> pygame.Surface
+        self._raw_cache = {}
+        self._diamond_cache = {}
+        self._square_cache = {}
+        self._grass_raw_cache = {}
+        self._grass_scaled_cache = {}
+        self._tree_raw_cache = {}
+        self._tree_scaled_cache = {}
+        self._stone_variants_by_biome = {}
+        self._stone_paths = {}
+        self._stone_raw_cache = {}
+        self._stone_scaled_cache = {}
+        self._flower_variants = None
+        self._flower_raw_cache = {}
+        self._flower_scaled_cache = {}
 
     def _find_file(self, biome_name):
         for directory in self.search_dirs:
@@ -95,7 +95,7 @@ class TextureManager:
             return None
 
         try:
-            surface = pygame.image.load(path).convert_alpha()
+            surface = pygame.image.load(path)
         except Exception as e:
             searched = " or ".join(self.search_dirs)
             print(f"Texture manager: failed to load '{biome_name}' from {path}: {e} "
@@ -163,7 +163,7 @@ class TextureManager:
             return None
 
         try:
-            surface = pygame.image.load(path).convert_alpha()
+            surface = pygame.image.load(path)
         except Exception as e:
             searched = " or ".join(self.grass_search_dirs)
             print(f"Texture manager: failed to load grass overlay '{biome_name}' from {path}: {e} "
@@ -224,7 +224,7 @@ class TextureManager:
             return None
 
         try:
-            surface = pygame.image.load(path).convert_alpha()
+            surface = pygame.image.load(path)
         except Exception as e:
             searched = " or ".join(self.tree_search_dirs)
             print(f"Texture manager: failed to load tree overlay '{biome_name}' from {path}: {e} "
@@ -265,7 +265,7 @@ class TextureManager:
         if self._flower_variants is not None:
             return self._flower_variants
 
-        found = {}  # variant_name -> full path (first match wins, same as biome textures)
+        found = {}
         for directory in self.flower_search_dirs:
             if not os.path.isdir(directory):
                 continue
@@ -289,14 +289,14 @@ class TextureManager:
             cached = self._flower_raw_cache[variant_name]
             return None if cached is _MISSING else cached
 
-        self.discover_flowers()  # make sure self._flower_paths exists
+        self.discover_flowers()
         path = self._flower_paths.get(variant_name)
         if path is None:
             self._flower_raw_cache[variant_name] = _MISSING
             return None
 
         try:
-            surface = pygame.image.load(path).convert_alpha()
+            surface = pygame.image.load(path)
         except Exception as e:
             print(f"Texture manager: failed to load flower sprite '{variant_name}' from {path}: {e}")
             self._flower_raw_cache[variant_name] = _MISSING
@@ -332,7 +332,7 @@ class TextureManager:
             return self._stone_variants_by_biome[biome_name]
 
         prefix = f'stone_{biome_name}_'
-        found = {}  # variant_name -> full path (first match wins, same as biome textures)
+        found = {}
         for directory in self.stone_search_dirs:
             if not os.path.isdir(directory):
                 continue
@@ -364,7 +364,7 @@ class TextureManager:
             return None
 
         try:
-            surface = pygame.image.load(path).convert_alpha()
+            surface = pygame.image.load(path)
         except Exception as e:
             print(f"Texture manager: failed to load stone sprite '{variant_name}' from {path}: {e}")
             self._stone_raw_cache[variant_name] = _MISSING
