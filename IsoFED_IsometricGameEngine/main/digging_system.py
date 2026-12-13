@@ -14,9 +14,9 @@ class DiggingSystem:
 
     def __init__(self, darken_strength=DIG_DARKEN_STRENGTH):
         self.darken_strength = darken_strength
-        self.holes = {}   # (tile_x, tile_y) -> DugTile
+        self.holes = {}
 
-    # ------------------------------------------------------------------
+
     def dig_at(self, tile_x, tile_y):
         key = (int(tile_x), int(tile_y))
         if key in self.holes:
@@ -57,7 +57,7 @@ class DiggingSystem:
     def remove_all(self):
         self.holes.clear()
 
-    # ------------------------------------------------------------------
+
     def get_darken_factor(self, tile_x, tile_y):
         hole = self.holes.get((int(tile_x), int(tile_y)))
         if hole is None:
@@ -71,7 +71,7 @@ class DiggingSystem:
         mult = 1.0 - darken
         return tuple(max(0, int(c * mult)) for c in color)
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         if not self.holes:
             return "no holes"
