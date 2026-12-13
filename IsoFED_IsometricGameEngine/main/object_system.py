@@ -1,3 +1,4 @@
+from gpu_world import DirectGPU, Tinted, polygon, circle
 import os
 import math
 import pygame
@@ -79,20 +80,20 @@ OBJECT_TYPES = {
         'level_height_scale': 0.5,
         'sound_material': 'ice',
     },
-    #'wooden_stairs': {
-        #'label': 'Wooden Stairs',
-        #'texture': 'wooden_stairs',
-        #'width_scale': 1.0,
-        #'level_height_scale': 0.5,
-        #'sound_material': 'wood',
-   # },
-    #'stone_stairs': {
-        #'label': 'Stone Stairs',
-        #'texture': 'stone_stairs',
-        #'width_scale': 1.0,
-        #'level_height_scale': 0.5,
-        #'sound_material': 'stone',
-    #},
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     'bomb': {
         'label': 'Bomb',
         'texture': 'bomb',
@@ -116,7 +117,7 @@ OBJECT_TYPES = {
         'no_stack': True,  
         'sound_material': 'metal',
     },
-    # Mirroring (for stairs and similar non-symmetrical objects)
+
     
 }
 
@@ -132,9 +133,9 @@ def _make_place_sound_signal(material, seed):
         'wood':   dict(tone_freq=170,  tone_decay=16, noise_win=6,  noise_decay=22, tone_amt=0.55),
         'stone':  dict(tone_freq=90,   tone_decay=10, noise_win=3,  noise_decay=16, tone_amt=0.35),
         'metal':  dict(tone_freq=480,  tone_decay=7,  noise_win=2,  noise_decay=14, tone_amt=0.75),
-        # Hollow, wet "thud" — low, short tone over soft squashy noise.
+
         'pumpkin': dict(tone_freq=140, tone_decay=18, noise_win=9, noise_decay=20, tone_amt=0.60),
-        # Bright, brittle "clink" with a short crackly tail.
+
         'ice':    dict(tone_freq=900, tone_decay=24, noise_win=2, noise_decay=30, tone_amt=0.55),
         'glass':  dict(tone_freq=1400, tone_decay=20, noise_win=2,  noise_decay=25, tone_amt=0.65),
         'liquid': dict(tone_freq=240,  tone_decay=12, noise_win=10, noise_decay=10, tone_amt=0.20),
@@ -173,19 +174,19 @@ class ObjectSystem:
     def __init__(self, search_dirs=None, max_stack_height=MAX_STACK_HEIGHT):
         self.search_dirs = search_dirs or OBJECT_SEARCH_DIRS
         self.max_stack_height = max_stack_height
-        self.stacks = {}   # (tile_x, tile_y) -> {level: (obj_type, mirrored)}
-        self.fluid_fill = {}   # (tile_x, tile_y, level) -> fraction 0..1; missing == 1.0 (full/solid)
+        self.stacks = {}
+        self.fluid_fill = {}
         self.selected_type = DEFAULT_OBJECT_TYPE
         self.mirror_next = False   
 
-        self._raw_cache = {}      # obj_type -> Surface | _MISSING
-        self._scaled_cache = {}   # (obj_type, width_px) -> Surface
-        self._tint_cache = {}     # (obj_type, width_px, quantized_color) -> Surface
+        self._raw_cache = {}
+        self._scaled_cache = {}
+        self._tint_cache = {}
 
-        self._place_sound_cache = {}          # obj_type -> pygame.mixer.Sound
+        self._place_sound_cache = {}
         self._place_sound_missing_logged = set()
 
-    # ------------------------------------------------------------------
+
 
     def set_selected_type(self, obj_type):
         if obj_type in OBJECT_TYPES:
@@ -203,8 +204,8 @@ class ObjectSystem:
     def get_selected_label(self):
         return OBJECT_TYPES.get(self.selected_type, {}).get('label', self.selected_type)
 
-    # ------------------------------------------------------------------
-    # Mirroring (for stairs and similar non-symmetrical objects)
+
+
     def toggle_mirror_next(self):
         self.mirror_next = not self.mirror_next
         return self.mirror_next
@@ -226,7 +227,7 @@ class ObjectSystem:
         stack[top_level] = (obj_type, mirrored)
         return mirrored
 
-    # ------------------------------------------------------------------
+
     def place_object_at(self, tile_x, tile_y, obj_type=None, mirrored=None, level=None):
         key = (int(tile_x), int(tile_y))
         stack = self.stacks.setdefault(key, {})
@@ -305,8 +306,8 @@ class ObjectSystem:
                 result.append(PlacedObject(tile_x, tile_y, obj_type, level, mirrored))
         return result
 
-    # ------------------------------------------------------------------
-    # Fluid fill level (water_cube / lava_cube)
+
+
     def get_fill(self, tile_x, tile_y, level):
         return self.fluid_fill.get((int(tile_x), int(tile_y), int(level)), 1.0)
 
@@ -326,7 +327,7 @@ class ObjectSystem:
 
         return sum(len(stack) for stack in self.stacks.values())
 
-    # ------------------------------------------------------------------
+
 
     def _find_file(self, obj_type):
         info = OBJECT_TYPES.get(obj_type, {})
@@ -353,7 +354,7 @@ class ObjectSystem:
             return None
 
         try:
-            surface = pygame.image.load(path).convert_alpha()
+            surface = pygame.image.load(path)
         except Exception as e:
             print(f"Object system: failed to load texture for '{obj_type}' from {path}: {e} — "
                   f"drawing a placeholder box instead")
@@ -448,7 +449,7 @@ class ObjectSystem:
         self._place_sound_cache.clear()
         self._place_sound_missing_logged.clear()
 
-    # ------------------------------------------------------------------
+
     def _find_place_sound_path(self, obj_type):
         sound_key = OBJECT_TYPES.get(obj_type, {}).get('place_sound', obj_type)
         for directory in OBJECT_SOUND_SEARCH_DIRS:
@@ -517,6 +518,16 @@ class ObjectSystem:
         effective_mirrored = mirrored != extra_flip
 
         sprite = self._get_oriented(obj_type, width_px, effective_mirrored)
+        if sprite is not None and isinstance(screen, DirectGPU):
+            tint = tuple(int(c) & ~7 for c in light_color) if light_color is not None else (255, 255, 255)
+            if type_info.get('fluid') is not None:
+                t = pygame.time.get_ticks() / 1000.0
+                phase = screen_x * 0.013 + screen_y * 0.017
+                level = max(0, min(255, int(round(255 * (1.0 + self.PULSE_AMPLITUDE * math.sin(t * self.PULSE_SPEED + phase))))))
+                tint = tuple(c * level // 255 for c in tint)
+            height = max(1, int(round(sprite.get_height() * max(self.MIN_SQUASH_FRACTION, min(1.0, fill)))))
+            screen.blit_fluid(sprite, screen_x, base_y, height, tint)
+            return
         if sprite is not None:
             if light_color is not None:
                 sprite = self._get_tinted(obj_type, width_px, effective_mirrored, sprite, light_color)
@@ -530,8 +541,8 @@ class ObjectSystem:
             self._draw_placeholder_cube(screen, screen_x, base_y, half_tile, quarter_tile,
                                          light_color, mirrored=effective_mirrored)
 
-    PULSE_SPEED = 2.2       # radians/sec
-    PULSE_AMPLITUDE = 0.07  # +/- brightness fraction
+    PULSE_SPEED = 2.2
+    PULSE_AMPLITUDE = 0.07
 
     def _get_pulsed(self, sprite, screen_x, screen_y):
         t = pygame.time.get_ticks() / 1000.0
@@ -542,7 +553,7 @@ class ObjectSystem:
         pulsed.fill((level, level, level, 255), special_flags=pygame.BLEND_RGBA_MULT)
         return pulsed
 
-    MIN_SQUASH_FRACTION = 0.4   # never squash a fluid sprite thinner than this — keeps a clearly visible chunk
+    MIN_SQUASH_FRACTION = 0.4
 
     def _get_squashed(self, sprite, fill):
         fill = max(self.MIN_SQUASH_FRACTION, min(1.0, fill))
@@ -553,7 +564,7 @@ class ObjectSystem:
 
         return pygame.transform.scale(sprite, (w, new_h))
 
-    # ------------------------------------------------------------------
+
     def render(self, screen, world_to_screen_fn, pixels_per_tile, chunk_bounds=None, light_fn=None, rotation_fn=None):
         if not self.stacks:
             return
@@ -651,10 +662,10 @@ class ObjectSystem:
             (screen_x + half_tile, base_y),
         ]
 
-        pygame.draw.polygon(screen, color_left, left_points)
-        pygame.draw.polygon(screen, color_right, right_points)
-        pygame.draw.polygon(screen, color_top, top_points)
-        pygame.draw.polygon(screen, (60, 45, 30), top_points, 1)
+        polygon(screen, color_left, left_points)
+        polygon(screen, color_right, right_points)
+        polygon(screen, color_top, top_points)
+        polygon(screen, (60, 45, 30), top_points, 1)
 
     def render_preview(self, screen, world_to_screen_fn, pixels_per_tile, tile_x, tile_y, alpha=140, blocked=False, rotation_fn=None):
         if self.is_stack_full(tile_x, tile_y):
@@ -675,7 +686,7 @@ class ObjectSystem:
             (screen_x - half_tile, screen_y),
         ]
         outline_color = (225, 60, 60) if blocked else (255, 255, 255)
-        pygame.draw.polygon(screen, outline_color, diamond_points, 2)
+        polygon(screen, outline_color, diamond_points, 2)
 
         if blocked:
             return
@@ -703,7 +714,7 @@ class ObjectSystem:
             ghost.set_alpha(alpha)
             screen.blit(ghost, (0, 0))
 
-    # ------------------------------------------------------------------
+
     def render_placement_markers(self, screen, world_to_screen_fn, pixels_per_tile):
         if not self.stacks:
             return
@@ -712,7 +723,7 @@ class ObjectSystem:
             screen_x, screen_y = world_to_screen_fn(tile_x, tile_y)
             if -20 <= screen_x <= screen_w + 20 and -20 <= screen_y <= screen_h + 20:
                 r = max(2, int(pixels_per_tile * 0.06))
-                pygame.draw.circle(screen, (90, 200, 255), (int(screen_x), int(screen_y)), r, 1)
+                circle(screen, (90, 200, 255), (int(screen_x), int(screen_y)), r, 1)
 
     def get_status_text(self):
         mirror_flag = " [mirrored]" if self.mirror_next else ""
