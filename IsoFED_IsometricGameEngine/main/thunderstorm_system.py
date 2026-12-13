@@ -77,7 +77,7 @@ class ThunderstormSystem:
             except Exception:
                 self._thunder_channel = None
 
-    # ------------------------------------------------------------------
+
     def set_storm_chance(self, chance):
         if chance > 1.0:
             chance /= 100.0
@@ -116,7 +116,7 @@ class ThunderstormSystem:
             strike.age += dt
         self.strikes = [s for s in self.strikes if not s.finished]
 
-    # ------------------------------------------------------------------
+
     def _try_strike(self, camera_tile_bounds, biome_at_fn, current_biome):
         min_x, min_y, max_x, max_y = camera_tile_bounds
         if max_x <= min_x or max_y <= min_y:
@@ -149,7 +149,7 @@ class ThunderstormSystem:
     def force_strike(self, camera_tile_bounds, biome_at_fn=None, current_biome=None):
         self._try_strike(camera_tile_bounds, biome_at_fn, current_biome)
 
-    # ------------------------------------------------------------------
+
     def get_light_boost(self, world_x, world_y):
         if not self.strikes:
             return (0.0, 0.0, 0.0)
@@ -170,7 +170,7 @@ class ThunderstormSystem:
             total_b += self.LIGHTNING_COLOR[2] / 255.0 * s
         return (total_r, total_g, total_b)
 
-    # ------------------------------------------------------------------
+
     def render(self, screen, world_to_screen_fn, pixels_per_tile):
         if not self.strikes:
             return
@@ -191,9 +191,12 @@ class ThunderstormSystem:
             self._draw_bolt(screen, strike, target_x, target_y, alpha, pixels_per_tile)
 
         if max_alpha > 0.01:
-            flash = pygame.Surface((screen_w, screen_h), pygame.SRCALPHA)
-            flash.fill((235, 240, 255, int(70 * max_alpha)))
-            screen.blit(flash, (0, 0))
+            if hasattr(screen, 'set_polygon_clip'):
+                screen.rect((235, 240, 255, int(70 * max_alpha)), (0, 0, screen_w, screen_h))
+            else:
+                flash = pygame.Surface((screen_w, screen_h), pygame.SRCALPHA)
+                flash.fill((235, 240, 255, int(70 * max_alpha)))
+                screen.blit(flash, (0, 0))
 
     def _draw_bolt(self, screen, strike, target_x, target_y, alpha, pixels_per_tile):
         bolt_rng = random.Random(strike.seed)
@@ -214,9 +217,15 @@ class ThunderstormSystem:
         width_core = max(1, int(2 * alpha + 1))
         width_glow = width_core + 4
 
-        bolt_surf = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-        pygame.draw.lines(bolt_surf, (*glow_color, int(120 * alpha)), False, points, width_glow)
-        pygame.draw.lines(bolt_surf, (*core_color, int(255 * alpha)), False, points, width_core)
+        direct = hasattr(screen, 'set_polygon_clip')
+        if direct:
+            for color, width in (((*glow_color, int(120 * alpha)), width_glow), ((*core_color, int(255 * alpha)), width_core)):
+                for a, b in zip(points, points[1:]):
+                    screen.line(color, a, b, width)
+        else:
+            bolt_surf = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+            pygame.draw.lines(bolt_surf, (*glow_color, int(120 * alpha)), False, points, width_glow)
+            pygame.draw.lines(bolt_surf, (*core_color, int(255 * alpha)), False, points, width_core)
 
         
         for _ in range(bolt_rng.randint(1, 3)):
@@ -226,15 +235,20 @@ class ThunderstormSystem:
             bang = bolt_rng.uniform(-1.2, 1.2) + math.pi / 2
             bx2 = bx + math.cos(bang) * blen
             by2 = by + math.sin(bang) * blen
-            pygame.draw.line(bolt_surf, (*core_color, int(160 * alpha)), (bx, by), (bx2, by2), 1)
+            if direct:
+                screen.line((*core_color, int(160 * alpha)), (bx, by), (bx2, by2), 1)
+            else:
+                pygame.draw.line(bolt_surf, (*core_color, int(160 * alpha)), (bx, by), (bx2, by2), 1)
 
         
         r = max(3, int(pixels_per_tile * 0.5))
-        pygame.draw.circle(bolt_surf, (*glow_color, int(90 * alpha)), (int(target_x), int(target_y)), r)
+        if direct:
+            screen.circle((*glow_color, int(90 * alpha)), (int(target_x), int(target_y)), r)
+        else:
+            pygame.draw.circle(bolt_surf, (*glow_color, int(90 * alpha)), (int(target_x), int(target_y)), r)
+            screen.blit(bolt_surf, (0, 0))
 
-        screen.blit(bolt_surf, (0, 0))
 
-    # ------------------------------------------------------------------
     def _make_thunder_signal(self, seed):
         rng = np.random.RandomState(seed)
         duration = rng.uniform(1.6, 2.6)
@@ -281,6 +295,6 @@ class ThunderstormSystem:
         channel.set_volume(min(1.0, volume))
         channel.play(sound)
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         return "thunder" if self.storm_active else ""
