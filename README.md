@@ -361,8 +361,8 @@ changes needed anywhere else in the code.
 - Python 3.9+
 - [`pygame`](https://www.pygame.org/) 2.x
 - [`numpy`](https://numpy.org/)
-- [`moderngl`]
-- [`glcontext`]
+- moderngl
+- glcontext
 
 ```bash
 pip install pygame numpy moderngl glcontext
