@@ -1,3 +1,4 @@
+from gpu_world import DirectGPU, Tinted, polygon, rect, circle
 import numpy as np
 import pygame
 import random
@@ -8,7 +9,8 @@ from functools import lru_cache
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+import multiprocessing
 from weather_system import WeatherSystem, KIND_RAIN, KIND_SNOW, KIND_SAND
 from sun_system import SunSystem
 from lighting_system import LightingSystem, Light
@@ -34,7 +36,7 @@ class VectorizedPerlin:
         rng = np.random.RandomState(seed)
         perm = np.arange(256, dtype=np.int32)
         rng.shuffle(perm)
-        # We duplicate the permutation table to avoid worrying about index overflow.
+
         self.perm = np.concatenate([perm, perm])
 
     @staticmethod
@@ -84,27 +86,47 @@ class VectorizedPerlin:
             frequency *= lacunarity
         return total / max_value
 
+def _init_chunk_worker(state):
+    global _worker_world
+    _worker_world = IsometricWorld.__new__(IsometricWorld)
+    _worker_world.__dict__.update(state)
+
+
+def _generate_chunk_worker(x, y):
+    return _worker_world.generate_chunk_data(x, y)
+
+
 class ChunkLoader:
     def __init__(self, world, num_workers=None):
         if num_workers is None:
             cpu_count = os.cpu_count() or 1
-            num_workers = max(1, cpu_count - 1) if cpu_count > 1 else 1
+            num_workers = min(3, max(1, cpu_count - 1))
         self.world = world
         self.load_queue = deque()
+        self.queued = set()
+        self.num_workers = num_workers
         self.loading = {}
         self.loaded = {}
         self.lock = threading.Lock()
         self.running = True
         
         self.executor = ThreadPoolExecutor(max_workers=num_workers)
+        self.process_pool = None
+        if os.environ.get('ISOFED_CHUNK_THREADS') != '1':
+            try:
+                state = {k: v for k, v in world.__dict__.items() if k.startswith('noise_') or k in ('width', 'height', 'chunk_size', 'tile_size', 'height_min', 'height_max', 'tile_types')}
+                self.process_pool = ProcessPoolExecutor(max_workers=num_workers, mp_context=multiprocessing.get_context('spawn'), initializer=_init_chunk_worker, initargs=(state,))
+            except Exception:
+                pass
         self.dispatcher_thread = threading.Thread(target=self._dispatch_loop, daemon=True)
         self.dispatcher_thread.start()
     
     def request_load(self, chunk_x, chunk_y):
         key = f"{chunk_x},{chunk_y}"
         with self.lock:
-            if key not in self.loaded and key not in self.loading and key not in self.load_queue:
+            if key not in self.loaded and key not in self.loading and key not in self.queued:
                 self.load_queue.append((chunk_x, chunk_y))
+                self.queued.add(key)
     
     def get_chunk(self, chunk_x, chunk_y):
         key = f"{chunk_x},{chunk_y}"
@@ -118,25 +140,54 @@ class ChunkLoader:
     
     def _dispatch_loop(self):
         while self.running:
-            if self.load_queue:
+            if self.load_queue and len(self.loading) < self.num_workers:
                 with self.lock:
                     chunk_x, chunk_y = self.load_queue.popleft()
                     key = f"{chunk_x},{chunk_y}"
+                    self.queued.discard(key)
                     self.loading[key] = True
+                if self.process_pool is not None:
+                    try:
+                        future = self.process_pool.submit(_generate_chunk_worker, chunk_x, chunk_y)
+                        future.add_done_callback(lambda f, task=(chunk_x, chunk_y, key): self._process_done(f, task))
+                        continue
+                    except Exception:
+                        pass
                 self.executor.submit(self._generate_and_store, chunk_x, chunk_y, key)
             else:
                 time.sleep(0.005)
     
-    def _generate_and_store(self, chunk_x, chunk_y, key):
-        chunk = self.world.generate_chunk_data(chunk_x, chunk_y)
+    def _process_done(self, future, task):
+        try:
+            chunk = future.result()
+        except Exception:
+            if self.running:
+                try:
+                    self.executor.submit(self._generate_and_store, *task)
+                    return
+                except RuntimeError:
+                    pass
+            chunk = None
         with self.lock:
-            self.loading.pop(key, None)
-            if chunk:
-                self.loaded[key] = chunk
+            self.loading.pop(task[2], None)
+            if self.running and chunk is not None:
+                self.loaded[task[2]] = chunk
+
+    def _generate_and_store(self, chunk_x, chunk_y, key):
+        chunk = None
+        try:
+            chunk = self.world.generate_chunk_data(chunk_x, chunk_y)
+        finally:
+            with self.lock:
+                self.loading.pop(key, None)
+                if chunk:
+                    self.loaded[key] = chunk
     
     def stop(self):
         self.running = False
         self.dispatcher_thread.join(timeout=1.0)
+        if self.process_pool is not None:
+            self.process_pool.shutdown(wait=False, cancel_futures=True)
         self.executor.shutdown(wait=False, cancel_futures=True)
 
 
@@ -150,10 +201,10 @@ class IsometricWorld:
         self.num_chunks_y = height // chunk_size
         self.max_layers = 16
         
-        # Perlin noise settings for natural generation
+
         self.seed = random.randint(0, 10000) if seed is None else int(seed)
         
-        # Multiple layers of noise for different scales.
+
         self.noise_large = VectorizedPerlin(seed=self.seed)
         self.noise_medium = VectorizedPerlin(seed=self.seed + 1)
         self.noise_small = VectorizedPerlin(seed=self.seed + 2)
@@ -161,16 +212,15 @@ class IsometricWorld:
         self.noise_caves = VectorizedPerlin(seed=self.seed + 4)
         self.noise_cave_detail = VectorizedPerlin(seed=self.seed + 5)
         
-        # Additional noise for surface detail enhancement
+
         self.noise_ridge = VectorizedPerlin(seed=self.seed + 6)
         self.noise_forest = VectorizedPerlin(seed=self.seed + 7)
         
         self._compute_global_height_range()
         
-        # Chunk loader
-        self.loader = ChunkLoader(self)
+
         
-        # Tile types (surface) – Layer 0
+
         self.tile_types = {
             'deep_ocean': 0,
             'ocean': 1,
@@ -186,7 +236,7 @@ class IsometricWorld:
             'snow': 11
         }
         
-        # Tile types (caves) for layers 1–15 (not used)
+
         self.cave_tile_types = {
             'empty': 0,
             'cave_wall': 1,
@@ -202,59 +252,59 @@ class IsometricWorld:
             'magma_core': 11
         }
         
-        # Correspondence of surface types to cave types for layers 1–3 (not used)
+
         self.surface_to_cave = {
-            0: 5,  # deep_ocean -> underground_lake
-            1: 5,  # ocean -> underground_lake
-            2: 5,  # shallow_water -> underground_lake
-            3: 2,  # beach -> cave_floor
-            4: 2,  # grassland -> cave_floor
-            5: 2,  # forest -> cave_floor
-            6: 2,  # dense_forest -> cave_floor
-            7: 2,  # hills -> cave_floor
-            8: 1,  # mountains -> cave_wall
-            9: 1,  # high_peaks -> cave_wall
-            10: 2, # savanna -> cave_floor
-            11: 1  # snow -> cave_wall
+            0: 5,
+            1: 5,
+            2: 5,
+            3: 2,
+            4: 2,
+            5: 2,
+            6: 2,
+            7: 2,
+            8: 1,
+            9: 1,
+            10: 2,
+            11: 1
         }
         
-        # Surface
+
         self.colors = np.array([
-            (0, 0, 80),      # 0: deep_ocean
-            (0, 80, 160),    # 1: ocean
-            (64, 164, 223),  # 2: shallow_water
-            (238, 214, 175), # 3: beach
-            (124, 252, 0),   # 4: grassland
-            (34, 139, 34),   # 5: forest
-            (0, 100, 0),     # 6: dense_forest
-            (139, 137, 112), # 7: hills
-            (128, 128, 128), # 8: mountains
-            (205, 205, 205), # 9: high_peaks
-            (222, 184, 135), # 10: savanna
-            (255, 255, 255)  # 11: snow
+            (0, 0, 80),
+            (0, 80, 160),
+            (64, 164, 223),
+            (238, 214, 175),
+            (124, 252, 0),
+            (34, 139, 34),
+            (0, 100, 0),
+            (139, 137, 112),
+            (128, 128, 128),
+            (205, 205, 205),
+            (222, 184, 135),
+            (255, 255, 255)
         ], dtype=np.uint8)
         
-        # Cave (not used)
+
         self.cave_colors = np.array([
-            (10, 10, 15),     # 0: empty
-            (60, 45, 30),     # 1: cave_wall
-            (45, 35, 25),     # 2: cave_floor
-            (25, 20, 15),     # 3: deep_cave
-            (80, 50, 80),     # 4: mushroom_forest
-            (30, 40, 60),     # 5: underground_lake
-            (100, 40, 20),    # 6: lava_pocket
-            (70, 60, 40),     # 7: ore_vein
-            (50, 40, 50),     # 8: dungeon
-            (90, 70, 100),    # 9: crystal_cave
-            (65, 55, 40),     # 10: fossil_layer
-            (80, 30, 20)      # 11: magma_core
+            (10, 10, 15),
+            (60, 45, 30),
+            (45, 35, 25),
+            (25, 20, 15),
+            (80, 50, 80),
+            (30, 40, 60),
+            (100, 40, 20),
+            (70, 60, 40),
+            (50, 40, 50),
+            (90, 70, 100),
+            (65, 55, 40),
+            (80, 30, 20)
         ], dtype=np.uint8)
         
-        # Tile color cache
+
         self.color_cache = {}
         self.cave_color_cache = {}
         
-        # Central chunk
+
         self.center_chunk_x = self.num_chunks_x // 2
         self.center_chunk_y = self.num_chunks_y // 2
         
@@ -263,10 +313,11 @@ class IsometricWorld:
         print(f"Seed: {self.seed}")
         print(f"central chunk: ({self.center_chunk_x}, {self.center_chunk_y})")
         
-        # Load the central chunk synchronously.
+
+        self.loader = ChunkLoader(self)
         self.loader.request_load(self.center_chunk_x, self.center_chunk_y)
         
-        # Waiting for the central chunk to load.
+
         for _ in range(100):
             if self.loader.is_loaded(self.center_chunk_x, self.center_chunk_y):
                 print("The central chunk has been loaded!")
@@ -307,43 +358,43 @@ class IsometricWorld:
         y = np.arange(size)
         xx, yy = np.meshgrid(x, y, indexing='ij')
         
-        # World coordinates
+
         world_x = xx + chunk_x * size
         world_y = yy + chunk_y * size
         nx = world_x / self.width - 0.5
         ny = world_y / self.height - 0.5
         
-        # Height generation (raw, without normalization within the chunk)
+
         height = self._raw_height(nx, ny)
         
 
         height = (height - self.height_min) / (self.height_max - self.height_min + 0.001) * 2.5 - 1.25
         height = np.clip(height, -1.2, 1.2)
         
-        # Humidity
+
         base_moisture = self.noise_medium(nx * 2.0 + 100, ny * 2.0 + 100, octaves=4)
         height_factor = np.maximum(0, 1 - (height + 0.5) * 0.8)
         rain_shadow = np.where((world_x > self.width // 2) & (height > 0.2), 0.5, 1.0)
         moisture = np.clip(base_moisture * height_factor * rain_shadow, -1.0, 1.0)
         
-        # Tempreture
+
         latitude_factor = 1 - np.abs(ny) * 1.8
         temp_drop = np.maximum(0, height * 0.5)
         base_temp = self.noise_medium(nx * 1.5 + 200, ny * 1.5 + 200, octaves=4)
         temperature = np.clip((base_temp * 0.3 + latitude_factor * 0.7) - temp_drop, -1.0, 1.0)
         
-        # Fertility
+
         moisture_norm = (moisture + 1) / 2
         temp_norm = (temperature + 1) / 2
         fertility = np.clip(1 - np.abs(moisture_norm - 0.5) - np.abs(temp_norm - 0.5), 0, 1)
         
-        # Tile map generation
+
         tile_map = self.generate_tile_map(height, moisture, temperature, fertility)
         
-        # Application of detailing
+
         detail_height = self.apply_terrain_details_in_chunk(tile_map, height, chunk_x, chunk_y)
         
-        # Creating a chunk
+
         half_tile = self.tile_size // 2
         iso_x = (world_x - world_y) * half_tile
         iso_y = (world_x + world_y) * (half_tile // 2)
@@ -366,7 +417,7 @@ class IsometricWorld:
             'cave_tile_maps': {}
         }
         
-        # We utilize forest heights.
+
         self.apply_forest_heights_in_chunk(chunk)
         
         
@@ -461,7 +512,7 @@ class IsometricWorld:
         
         forest_terrain = self.noise_forest(nx * 2.0, ny * 2.0, octaves=4)
         
-        # Vectorized using NumPy masks instead of a nested Python loop.
+
         tile_map = chunk['tile_map']
         forest_mask = np.isin(tile_map, [self.tile_types['forest'], self.tile_types['dense_forest']])
         
@@ -475,10 +526,21 @@ class IsometricWorld:
         if chunk_x < 0 or chunk_x >= self.num_chunks_x or chunk_y < 0 or chunk_y >= self.num_chunks_y:
             return None
         
-        self.loader.request_load(chunk_x, chunk_y)
-        return self.loader.get_chunk(chunk_x, chunk_y)
+        chunk = self.loader.get_chunk(chunk_x, chunk_y)
+        if chunk is None:
+            self.loader.request_load(chunk_x, chunk_y)
+        return chunk
     
     def get_tile_color(self, chunk, x, y, layer=0):
+        if chunk is not None and layer == 0:
+            cache = chunk.setdefault('_surface_colors', {})
+            key = (x, y)
+            if key not in cache:
+                cache[key] = self._calculate_tile_color(chunk, x, y, layer)
+            return cache[key]
+        return self._calculate_tile_color(chunk, x, y, layer)
+
+    def _calculate_tile_color(self, chunk, x, y, layer=0):
         if chunk is None:
             return (40, 40, 50)
         
@@ -601,7 +663,21 @@ class DualViewRenderer:
         self.screen_width = display_info.current_w
         self.screen_height = display_info.current_h
         
-        self.screen = pygame.display.set_mode((self.screen_width, self.screen_height), pygame.FULLSCREEN | pygame.HWSURFACE | pygame.DOUBLEBUF)
+        self.gpu_enabled = False
+        if os.environ.get('ISOFED_CPU') != '1':
+            try:
+                pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 3)
+                pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
+                pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
+                pygame.display.set_mode((self.screen_width, self.screen_height), pygame.FULLSCREEN | pygame.OPENGL | pygame.DOUBLEBUF)
+                self.screen = DirectGPU((self.screen_width, self.screen_height))
+                self.gpu_enabled = True
+            except Exception as exc:
+                print(f'OpenGL unavailable: {exc}')
+                pygame.display.quit()
+                pygame.display.init()
+        if not self.gpu_enabled:
+            self.screen = pygame.display.set_mode((self.screen_width, self.screen_height), pygame.FULLSCREEN | pygame.DOUBLEBUF)
         pygame.display.set_caption(f"World {world.width}x{world.height}")
         
         self.font = pygame.font.Font(None, 28)
@@ -614,25 +690,25 @@ class DualViewRenderer:
         
         self.current_layer = 0
         
-        # A Camera at the Center of the World
+
         self.world_camera_x = world.width * world.tile_size // 2
         self.world_camera_y = world.height * world.tile_size // 2
         self.target_world_camera_x = self.world_camera_x
         self.target_world_camera_y = self.world_camera_y
 
-        # Camera rotation (90° steps) — separate module, camera_rotation_system.py.
-        # Toggled with the middle mouse button (scroll-wheel click).
+
+
         self.camera_rotation = CameraRotationSystem()
 
         self._rotation_snapshot = None
         self._rotation_fade = 0.0
-        self.ROTATION_FADE_DURATION = 0.18  # секунд
+        self.ROTATION_FADE_DURATION = 0.18
         
-        # Current camera chunk
+
         self.current_chunk_x = int(self.world_camera_x / world.tile_size) // world.chunk_size
         self.current_chunk_y = int(self.world_camera_y / world.tile_size) // world.chunk_size
         
-        # For a smooth transition
+
         self.is_transitioning = False
         self.chunk_transition = 1.0
         self.old_chunk_data = None
@@ -659,45 +735,45 @@ class DualViewRenderer:
         self.clock = pygame.time.Clock()
         self.dt = 1.0
         
-        # The weather mechanic (rain) has been moved to a separate module, `weather_system.py`.
+
         self.weather = WeatherSystem(self.screen_width, self.screen_height, seed=world.seed)
         
-        # Sun mechanics (day/night cycle)
+
         self.sun = SunSystem(self.screen_width, self.screen_height, start_time=0.45)
         
-        # The manual lighting mechanic (flashlights) is a separate module: `lighting_system.py`.
+
         self.lighting = LightingSystem()
 
-        # Placeable objects (wooden cube and future props)
+
         self.objects = ObjectSystem()
-        # Digging tiles (holes) — separate module, digging_system.py. Water
-        # flowing into holes near shallow_water is handled separately by
-        # water_flow_system.py.
+
+
+
         self.digging = DiggingSystem()
         self.water_flow = WaterFlowSystem(self.digging)
-        # water_cube / lava_cube spreading, containment, and evaporation
-        # — separate module, fluid_cube_system.py.
+
+
         self.fluids = FluidCubeSystem(on_tile_changed=self._sync_object_lights_at)
 
         self._placement_modes = ('light', 'object', 'dig')
-        self.placement_mode = 'light'   # cycled with [O]
+        self.placement_mode = 'light'
         
         self._object_light_tiles = {}
 
-        self._tree_regrow_timers = {}   # (tile_x, tile_y)
+        self._tree_regrow_timers = {}
         self.TREE_REGROW_DELAY_RANGE = (240.0, 300.0)
         
-        # Sound is a separate module, sound_system.py: biome ambient sound
+
         self.sound = SoundSystem()
         self._sound_biome_category = None
 
-        # Forest fires — separate module, fire_system.py. Lightning strikes
-        # roll a chance to ignite a tree; burning trees spread to adjacent
-        # trees after a delay.
+
+
+
         self.fire = FireSystem(sound_system=self.sound)
 
-        # Bomb detonation — separate module, explosion_system.py. Hover a
-        # placed 'bomb' object and press E to detonate it.
+
+
         self.explosions = ExplosionSystem(sound_system=self.sound,
                                            find_bombs_fn=self._find_bombs_within,
                                            remove_bomb_fn=self._remove_bomb_at,
@@ -706,15 +782,15 @@ class DualViewRenderer:
         self.rails = RailsSystem(sound_system=self.sound)
 
 
-        self._bomb_fuse_timers = {}   # (tile_x, tile_y) 
+        self._bomb_fuse_timers = {}
         self.BOMB_FUSE_DELAY_RANGE = (4.0, 5.0)
 
-        # Thunderstorm mechanic (lightning during rain)
+
         self.storm = ThunderstormSystem(self.lighting, self.sound, storm_chance=0.25, debug=True,
                                          on_strike=self._on_lightning_strike)
         self._last_storm_bounds = None
         
-        # Custom per-tile textures — separate module, texture_manager.py.
+
         self.texture_manager = TextureManager()
 
         self._tint_cache = {}
@@ -743,25 +819,25 @@ class DualViewRenderer:
         }
         
         self.tree_density = 0.5
-        # Pumpkins: real pumpkin_cube objects scattered once per chunk in
-        # grassland (breakable like any placed block; a broken one stays gone).
+
+
         self.pumpkin_density = 0.008
         self._pumpkin_chunks_done = set()
-        # Ice formations: lone ice_cube blocks and 2-3 high columns on
-        # snow / high_peaks (generated together with the pumpkins).
+
+
         self.ice_formation_density = 0.006
-        # Blocks that fire can spread to and eventually burn away.
+
         self.FLAMMABLE_OBJECT_TYPES = ('wooden_cube', 'pumpkin_cube')
-        self.OBJECT_BURN_TIME_RANGE = (3.0, 6.0)   # seconds on fire before it's gone
-        self._object_burn_timers = {}              # (x, y) -> seconds left
+        self.OBJECT_BURN_TIME_RANGE = (3.0, 6.0)
+        self._object_burn_timers = {}
         self._lava_ignite_timer = 0.0
-        # water_cube freezes into ice_cube in these biomes; ice_cube
-        # elsewhere melts back into flowing water after ICE_MELT_TIME.
+
+
         self.FREEZING_BIOMES = ('high_peaks', 'high_peak', 'snow')
         self._freeze_timer = 0.0
         self.ICE_MELT_TIME = 10.0
-        self._ice_melt_timers = {}                 # (x, y, level) -> seconds left
-        # Alt held (grid mode OFF): highlight tile + show block name only.
+        self._ice_melt_timers = {}
+
         self._alt_inspect_tile = None
         self._object_picker_scroll = 0
         self._object_picker_rect = None
@@ -774,7 +850,7 @@ class DualViewRenderer:
         
         print("Preliminary calculation of tile coordinates...")
         self.iso_coords = {}
-        # We pre-cache the coordinates of the central chunk.
+
         center_chunk_x = world.center_chunk_x
         center_chunk_y = world.center_chunk_y
         self.get_chunk_iso_coords(center_chunk_x, center_chunk_y)
@@ -794,7 +870,7 @@ class DualViewRenderer:
         self.minimap_x = self.screen_width - self.minimap_size - 20
         self.minimap_y = 20
         
-        # Preloading adjacent chunks
+
         self.preload_radius = 2
         self.preload_chunks()
     
@@ -883,10 +959,10 @@ class DualViewRenderer:
         self.world_camera_x += (self.target_world_camera_x - self.world_camera_x) * 0.2
         self.world_camera_y += (self.target_world_camera_y - self.world_camera_y) * 0.2
         
-        # Updating chunk
+
         self.update_chunk()
         
-        # Updating the transition
+
         if self.is_transitioning:
             self.chunk_transition += dt * 0.08
             if self.chunk_transition >= 1.0:
@@ -931,7 +1007,7 @@ class DualViewRenderer:
         half_tile = self.world.tile_size * self.current_zoom // 2
         quarter_tile = half_tile // 2
         
-        # Current chunk
+
         chunk = self.world.get_chunk(self.current_chunk_x, self.current_chunk_y)
         if chunk is None:
             return visible_tiles
@@ -949,7 +1025,7 @@ class DualViewRenderer:
             visible_tiles.append((vx + vy, x, y, screen_x_arr[x, y], screen_y_arr[x, y], 1.0,
                                    self.current_chunk_x, self.current_chunk_y))
         
-        # We add tiles from the old chunk for a smooth transition.
+
         if self.is_transitioning and self.old_chunk_data is not None:
             alpha = 1.0 - self.chunk_transition
             old_chunk_x = self.old_chunk_data['chunk_x']
@@ -1095,6 +1171,8 @@ class DualViewRenderer:
 
     def _get_tinted_sprite(self, key_prefix, raw_surface, color):
         qcolor = (color[0] & ~7, color[1] & ~7, color[2] & ~7)
+        if self.gpu_enabled:
+            return Tinted(raw_surface, qcolor)
         key = (key_prefix, qcolor)
         cached = self._tint_cache.get(key)
         if cached is not None:
@@ -1229,7 +1307,7 @@ class DualViewRenderer:
             return
         chunk = self.world.get_chunk(chunk_x, chunk_y)
         if chunk is None:
-            return   # not generated yet; try again on a later frame
+            return
         self._pumpkin_chunks_done.add(key)
         grass_id = self.world.tile_types['grassland']
         ice_ids = {self.world.tile_types[n] for n in ('snow', 'high_peaks') if n in self.world.tile_types}
@@ -1286,7 +1364,7 @@ class DualViewRenderer:
             if self._tile_has_flammable_object(fx, fy):
                 burning.add((int(fx), int(fy)))
         for key in [k for k in self._object_burn_timers if k not in burning]:
-            del self._object_burn_timers[key]   # fire went out first
+            del self._object_burn_timers[key]
         for key in burning:
             remaining = self._object_burn_timers.get(key)
             if remaining is None:
@@ -1349,7 +1427,7 @@ class DualViewRenderer:
                 if obj_type == 'water_cube':
                     stack[level] = ('ice_cube', mirrored)
                     self.objects.fluid_fill.pop((kx, ky, level), None)
-                    # Forget it as a fluid cell too — ice is solid, it must not spread.
+
                     self.fluids.tiles.pop((kx, ky, level), None)
 
     def _update_ice_melting(self, dt):
@@ -1525,7 +1603,7 @@ class DualViewRenderer:
         if chunk_y is None:
             chunk_y = self.current_chunk_y
         
-        # For tiles from a chunk, we use world coordinates.
+
         world_x = chunk_x * self.world.chunk_size + x
         world_y = chunk_y * self.world.chunk_size + y
         
@@ -1540,12 +1618,12 @@ class DualViewRenderer:
             color = color[:3]
         color = tuple(max(0, min(255, int(c))) for c in color)
         
-        # We apply transparency for a smooth transition.
+
         if alpha < 1.0:
             bg_color = (10, 10, 20)
             color = tuple(int(c * alpha + bg * (1 - alpha)) for c, bg in zip(color, bg_color))
         
-        # Effects for different tile types
+
         if self.current_layer == 0:
             size = self.world.chunk_size
             if chunk is not None:
@@ -1693,7 +1771,7 @@ class DualViewRenderer:
             rect = tinted.get_rect(center=(screen_x, screen_y + height_offset))
             self.screen.blit(tinted, rect)
         else:
-            pygame.draw.polygon(self.screen, color, points)
+            polygon(self.screen, color, points)
         
         if self.current_layer == 0 and biome_name is not None:
             grass_texture_name = self._GRASS_OVERLAY_TEXTURE_NAMES.get(biome_name, biome_name)
@@ -1747,16 +1825,16 @@ class DualViewRenderer:
         
         if self.show_grid:
             grid_color = (30, 30, 30) if self.current_layer > 0 else (60, 60, 60)
-            pygame.draw.polygon(self.screen, grid_color, points, 1)
+            polygon(self.screen, grid_color, points, 1)
 
             if self.selected_tiles:
                 is_selected = (world_x, world_y) in self.selected_tiles
             else:
                 is_selected = self.selected_tile == (world_x, world_y)
             if is_selected:
-                pygame.draw.polygon(self.screen, (255, 215, 0), points, 3)
+                polygon(self.screen, (255, 215, 0), points, 3)
         elif self._alt_inspect_tile == (world_x, world_y):
-            pygame.draw.polygon(self.screen, (255, 215, 0), points, 3)
+            polygon(self.screen, (255, 215, 0), points, 3)
     
     def _get_dynamic_hints(self):
         hints = []
@@ -1827,32 +1905,40 @@ class DualViewRenderer:
         self.minimap_y = minimap_y
         self.minimap_size = minimap_size
         
-        minimap_surface = pygame.Surface((minimap_size, minimap_size), pygame.SRCALPHA)
-        minimap_surface.fill((20, 20, 30, 255))
-        
         scale_x = minimap_size / self.world.width
         scale_y = minimap_size / self.world.height
-        
+        now = time.monotonic()
+        cache = getattr(self, '_minimap_cache', None)
+        if cache is None or cache[0] is not self.world or now-cache[1] >= 1.0 and cache[3] != len(self.world.loader.loaded):
+            minimap_surface = pygame.Surface((minimap_size, minimap_size), pygame.SRCALPHA)
+            minimap_surface.fill((20, 20, 30, 255))
 
-        with self.world.loader.lock:
-            for key, chunk in list(self.world.loader.loaded.items()):
-                if chunk['is_loaded']:
-                    mid_x = self.world.chunk_size // 2
-                    mid_y = self.world.chunk_size // 2
-                    tile_type = chunk['tile_map'][mid_x, mid_y]
-                    color = self.world.colors[tile_type]
-                    
-                    map_x = int((chunk['chunk_x'] * self.world.chunk_size) * scale_x)
-                    map_y = int((chunk['chunk_y'] * self.world.chunk_size) * scale_y)
-                    size_x = max(1, int(self.world.chunk_size * scale_x) + 1)
-                    size_y = max(1, int(self.world.chunk_size * scale_y) + 1)
-                    
-                    if map_x < minimap_size and map_y < minimap_size:
-                        pygame.draw.rect(minimap_surface, color, 
-                                       (map_x, map_y, size_x, size_y))
-        
+
+
+
+            with self.world.loader.lock:
+                chunks = list(self.world.loader.loaded.items())
+            for key, chunk in chunks:
+                    if chunk['is_loaded']:
+                        mid_x = self.world.chunk_size // 2
+                        mid_y = self.world.chunk_size // 2
+                        tile_type = chunk['tile_map'][mid_x, mid_y]
+                        color = self.world.colors[tile_type]
+
+                        map_x = int((chunk['chunk_x'] * self.world.chunk_size) * scale_x)
+                        map_y = int((chunk['chunk_y'] * self.world.chunk_size) * scale_y)
+                        size_x = max(1, int(self.world.chunk_size * scale_x) + 1)
+                        size_y = max(1, int(self.world.chunk_size * scale_y) + 1)
+
+                        if map_x < minimap_size and map_y < minimap_size:
+                            pygame.draw.rect(minimap_surface, color, 
+                                           (map_x, map_y, size_x, size_y))
+
+            self._minimap_cache = (self.world, now, minimap_surface, len(chunks))
+        else:
+            minimap_surface = cache[2]
         self.screen.blit(minimap_surface, (minimap_x, minimap_y))
-        pygame.draw.rect(self.screen, (80, 80, 80), (minimap_x, minimap_y, minimap_size, minimap_size), 1)
+        rect(self.screen, (80, 80, 80), (minimap_x, minimap_y, minimap_size, minimap_size), 1)
         
         camera_tile_x = self.world_camera_x / self.world.tile_size
         camera_tile_y = self.world_camera_y / self.world.tile_size
@@ -1869,7 +1955,7 @@ class DualViewRenderer:
         vis_y = max(minimap_y, min(vis_y, minimap_y + minimap_size - vis_height))
         
         if vis_width > 0 and vis_height > 0:
-            pygame.draw.rect(self.screen, (255, 255, 255), 
+            rect(self.screen, (255, 255, 255), 
                            (int(vis_x), int(vis_y), int(vis_width), int(vis_height)), 1)
         
         center_x = minimap_x + camera_tile_x * scale_x
@@ -1878,8 +1964,8 @@ class DualViewRenderer:
         center_x = max(minimap_x, min(center_x, minimap_x + minimap_size))
         center_y = max(minimap_y, min(center_y, minimap_y + minimap_size))
         
-        pygame.draw.circle(self.screen, (255, 0, 0), (int(center_x), int(center_y)), 4)
-        pygame.draw.circle(self.screen, (255, 255, 255), (int(center_x), int(center_y)), 2)
+        circle(self.screen, (255, 0, 0), (int(center_x), int(center_y)), 4)
+        circle(self.screen, (255, 255, 255), (int(center_x), int(center_y)), 2)
     
     def _compute_chunk_screen_area(self, visible_tiles):
         if not visible_tiles:
@@ -1898,8 +1984,8 @@ class DualViewRenderer:
         bottom = (bottom_tile[3], bottom_tile[4] + quarter_tile)
         left = (left_tile[3] - half_tile, left_tile[4])
         
-        # We enlarge the rhombus from its center—the area of ​​the rain is greater than the area...
-        # the chunk itself, rather than right up against its boundary.
+
+
         points = [top, right, bottom, left]
         center_x = sum(p[0] for p in points) / 4
         center_y = sum(p[1] for p in points) / 4
@@ -1911,8 +1997,8 @@ class DualViewRenderer:
         
         return ('polygon', scaled_points)
     
-    # Biomes with snowfall (cold/high-altitude) and sandstorms (savanna).
-    # Everything else (grass, forest, hills, water) uses rain.
+
+
     _SNOW_BIOME_NAMES = ('snow', 'high_peaks', 'mountains')
     _SAND_BIOME_NAMES = ('savanna',)
 
@@ -2040,7 +2126,7 @@ class DualViewRenderer:
             KIND_SAND: len(sand_points),
         }
         
-        HYSTERESIS_MARGIN = 1.15  # The new type must be at least 15% "heavier."
+        HYSTERESIS_MARGIN = 1.15
         
         current = getattr(self, '_dominant_weather_kind', KIND_RAIN)
         best_kind = max(counts, key=lambda k: counts[k])
@@ -2066,6 +2152,7 @@ class DualViewRenderer:
         self.water_phase += 0.15
         self.lava_phase += 0.1
         self._update_object_light_flicker()
+        self.lighting.prepare_render(k for k, stack in self.objects.stacks.items() if stack)
         
         
         self._light_dx, self._light_dy = self.sun.get_light_direction()
@@ -2074,6 +2161,7 @@ class DualViewRenderer:
         pixels_per_tile = self.world.tile_size * self.current_zoom
         size = self.world.chunk_size
         
+        world_start = time.perf_counter()
         visible_tiles = self.get_visible_tiles_isometric()
         if self.current_layer == 0:
             for chunk_key in {(t[6], t[7]) for t in visible_tiles}:
@@ -2090,6 +2178,7 @@ class DualViewRenderer:
                     self.fire.render(self.screen, self.world_to_screen, pixels_per_tile,
                                       chunk_bounds=(world_x, world_y, world_x + 1, world_y + 1))
         
+        self._world_ms = (time.perf_counter() - world_start) * 1000
         self.visible_tiles_count = len(visible_tiles)
         
 
@@ -2119,6 +2208,7 @@ class DualViewRenderer:
                                                  pixels_per_tile, *tile, blocked=blocked,
                                                  rotation_fn=self._rail_rotation_fn)
 
+            simulation_start = time.perf_counter()
             self.fire.update(self.clock.get_time() / 1000.0, tree_at_fn=self._tile_is_flammable)
             self.water_flow.update(self.clock.get_time() / 1000.0, water_neighbor_fn=self._tile_is_shallow_water)
             self.fluids.update(self.clock.get_time() / 1000.0, self.objects)
@@ -2131,6 +2221,7 @@ class DualViewRenderer:
             self.explosions.update(self.clock.get_time() / 1000.0)
             self._update_bomb_fuses(self.clock.get_time() / 1000.0)
             self.rails.update(self.clock.get_time() / 1000.0, self.objects)
+            self._simulation_ms = (time.perf_counter() - simulation_start) * 1000
             if self.rails.is_locked():
                 cam_tile_x, cam_tile_y = self.rails.get_camera_target_tile()
                 self.target_world_camera_x = cam_tile_x * self.world.tile_size
@@ -2140,6 +2231,7 @@ class DualViewRenderer:
         
 
         if self.current_layer == 0:
+            weather_start = time.perf_counter()
             chunk_area = self._compute_chunk_screen_area(visible_tiles)
             if chunk_area is not None:
                 kind, data = chunk_area
@@ -2177,6 +2269,7 @@ class DualViewRenderer:
                     current_biome=KIND_RAIN,
                 )
                 self.storm.render(self.screen, self.world_to_screen, pixels_per_tile)
+                self._weather_ms = (time.perf_counter()-weather_start)*1000
             else:
                 self.sound.set_dominant_biome(None)
                 self.sound.set_weather(None, 0.0)
@@ -2213,6 +2306,8 @@ class DualViewRenderer:
         if self.show_grid and self.show_object_picker:
             self.render_object_picker()
         
+        if self.gpu_enabled:
+            self.screen.present()
         pygame.display.flip()
     
     def render_object_picker(self):
@@ -2248,7 +2343,7 @@ class DualViewRenderer:
         self.screen.blit(title, (panel_x + padding, panel_y + 8))
 
         selected_type = self.objects.get_selected_type()
-        self._object_picker_slots = []  # (rect, obj_type)
+        self._object_picker_slots = []
 
         content_top = panel_y + padding + header_height
         content_rect = pygame.Rect(panel_x, content_top, panel_width, visible_content_height)
@@ -2262,7 +2357,7 @@ class DualViewRenderer:
                 is_selected = (obj_type == selected_type)
                 border_color = (255, 215, 0) if is_selected else (90, 90, 90)
 
-                pygame.draw.rect(self.screen, (25, 25, 25), slot_rect)
+                rect(self.screen, (25, 25, 25), slot_rect)
 
                 preview = self.objects.get_preview_texture(obj_type, slot_size - 10)
                 if preview is not None:
@@ -2270,10 +2365,10 @@ class DualViewRenderer:
                     self.screen.blit(preview, preview_rect)
                 else:
                     placeholder_rect = slot_rect.inflate(-18, -18)
-                    pygame.draw.rect(self.screen, (191, 143, 90), placeholder_rect)
-                    pygame.draw.rect(self.screen, (140, 100, 62), placeholder_rect, 2)
+                    rect(self.screen, (191, 143, 90), placeholder_rect)
+                    rect(self.screen, (140, 100, 62), placeholder_rect, 2)
 
-                pygame.draw.rect(self.screen, border_color, slot_rect, 3 if is_selected else 1)
+                rect(self.screen, border_color, slot_rect, 3 if is_selected else 1)
 
                 label_text = self.objects.get_label_for(obj_type)
                 label_color = (255, 230, 150) if is_selected else (200, 200, 200)
@@ -2288,12 +2383,12 @@ class DualViewRenderer:
         if scrollable:
             track_x = panel_x + panel_width - 8
             track_rect = pygame.Rect(track_x, content_top, 4, visible_content_height)
-            pygame.draw.rect(self.screen, (60, 60, 60), track_rect)
+            rect(self.screen, (60, 60, 60), track_rect)
             thumb_height = max(20, int(visible_content_height * visible_content_height / content_height))
             thumb_y = content_top + int((visible_content_height - thumb_height) *
                                          (self._object_picker_scroll / max_scroll))
             thumb_rect = pygame.Rect(track_x, thumb_y, 4, thumb_height)
-            pygame.draw.rect(self.screen, (190, 190, 190), thumb_rect)
+            rect(self.screen, (190, 190, 190), thumb_rect)
 
         self._object_picker_rect = pygame.Rect(panel_x, panel_y, panel_width, panel_height)
 
@@ -2313,13 +2408,17 @@ class DualViewRenderer:
                 return True
         return False
 
+    @lru_cache(maxsize=256)
+    def _cached_info_text(self, line, color):
+        return self.font.render(line, True, color)
+
     def render_info(self):
         panel_rect = pygame.Rect(10, 10, 450, 500)
         
         if not hasattr(self, 'info_panel'):
             self.info_panel = pygame.Surface((panel_rect.width, panel_rect.height), pygame.SRCALPHA)
         
-        #self.info_panel.fill((0, 0, 0, 180))
+
         self.screen.blit(self.info_panel, panel_rect)
         
         mouse_x, mouse_y = pygame.mouse.get_pos()
@@ -2337,19 +2436,21 @@ class DualViewRenderer:
         camera_tile_x = self.world_camera_x / self.world.tile_size
         camera_tile_y = self.world_camera_y / self.world.tile_size
         
-        #zoom_text = f"zoom: {self.current_zoom:.2f}x"
+
         
         chunk_count = len(self.world.loader.loaded)
         total_chunks = self.world.num_chunks_x * self.world.num_chunks_y
         
         info_lines = [
             f"FPS: {fps}",
+            f"Weather: {getattr(self, '_weather_ms', 0):.1f} ms | Queue: {len(self.world.loader.load_queue)}",
+            f"World: {getattr(self, '_world_ms', 0):.1f} ms | Sim: {getattr(self, '_simulation_ms', 0):.1f} ms",
             f"click [I] hide info",
             f"cam.: ({int(self.world_camera_x)}, {int(self.world_camera_y)})",
             f"cam.: ({camera_tile_x:.1f}, {camera_tile_y:.1f})",
             f"ck.: ({self.current_chunk_x}, {self.current_chunk_y})",
             f"ckl.: {chunk_count}/{total_chunks} cks.",
-            #zoom_text,
+
             f"Gd.: {'ON' if self.show_grid else 'OFF'} [G]",
             f"Map: {'ON' if self.show_minimap else 'OFF'} [M]",
             f"Wea.: {self.weather.get_status_text()}dens.: {int(self.weather.get_density()*100)}%",
@@ -2423,7 +2524,7 @@ class DualViewRenderer:
                 else:
                     color = (255, 255, 255)
                 
-                text = self.font.render(line, True, color)
+                text = self._cached_info_text(line, color)
                 self.screen.blit(text, (20, y_offset))
             y_offset += 23 if line else 10
     
@@ -2601,6 +2702,7 @@ class DualViewRenderer:
     
     
     def regenerate_world(self):
+        self.world.loader.stop()
         self.world = IsometricWorld(
             width=self.world.width,
             height=self.world.height,
@@ -2647,7 +2749,8 @@ class DualViewRenderer:
                     if event.key == pygame.K_ESCAPE:
                         running = False
                     elif event.key == pygame.K_F11:
-                        pygame.display.toggle_fullscreen()
+                        if not self.gpu_enabled:
+                            pygame.display.toggle_fullscreen()
                     elif event.key == pygame.K_g:
                         self.show_grid = not self.show_grid
                     elif event.key == pygame.K_l:
@@ -2804,8 +2907,9 @@ class DualViewRenderer:
                         steps_before = self.camera_rotation.get_rotation_steps()
                         self.camera_rotation.accumulate_drag(event.rel[0])
                         if self.camera_rotation.get_rotation_steps() != steps_before:
-                            self._rotation_snapshot = self.screen.copy()
-                            self._rotation_fade = 1.0
+                            if not self.gpu_enabled:
+                                self._rotation_snapshot = self.screen.copy()
+                                self._rotation_fade = 1.0
                     elif event.buttons[2]:
                         rel_x = -event.rel[0] / self.current_zoom
                         rel_y = -event.rel[1] / self.current_zoom
@@ -2882,12 +2986,12 @@ def _get_seed_from_args_or_env():
     try:
         return int(seed)
     except ValueError:
-        # Allow non-numeric seeds (e.g. words) by hashing them into an int
+
         return abs(hash(str(seed))) % 10_000_000
 
 
 def main():
-    # Generation world
+
     seed = _get_seed_from_args_or_env()
     world = IsometricWorld(width=512, height=512, chunk_size=16, tile_size=64, seed=seed)
     renderer = DualViewRenderer(world)
@@ -2895,6 +2999,7 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     try:
         import numpy
         import pygame
