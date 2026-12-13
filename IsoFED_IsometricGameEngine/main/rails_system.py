@@ -23,7 +23,7 @@ MOVE_SOUND_FADE_SPEED = 1.0 / 0.25
 MOVE_SOUND_VOLUME = 0.6
 
 
-# ----------------------------------------------------------------------
+
 def get_rail_axis(mirrored):
     return AXIS_NS if mirrored else AXIS_EW
 
@@ -34,7 +34,7 @@ def needs_camera_flip(obj_type, camera_rotation_steps):
     return int(camera_rotation_steps) % 2 == 1
 
 
-# ----------------------------------------------------------------------
+
 def can_place_rail(objects, tile_x, tile_y, is_blocked_fn=None):
     if objects.has_object_at(tile_x, tile_y):
         return False
@@ -82,7 +82,7 @@ def choose_direction(objects, tile_x, tile_y, want_positive, avoid=None):
     return preferred[0] if preferred else candidates[0]
 
 
-# ----------------------------------------------------------------------
+
 def _make_seamless(signal, overlap):
     n = len(signal)
     overlap = min(overlap, n // 4)
@@ -124,7 +124,7 @@ def _make_cart_roll_signal(seed):
     return signal.astype(np.float32)
 
 
-# ----------------------------------------------------------------------
+
 class RailCart:
     __slots__ = ('tile_x', 'tile_y', 'move_offset', 'moving', 'progress',
                  'from_tile', 'to_tile')
@@ -132,7 +132,7 @@ class RailCart:
     def __init__(self, tile_x, tile_y):
         self.tile_x = tile_x
         self.tile_y = tile_y
-        self.move_offset = None   # (dx, dy)
+        self.move_offset = None
         self.moving = False
         self.progress = 0.0      
         self.from_tile = (tile_x, tile_y)
@@ -150,15 +150,15 @@ class RailCart:
 class RailsSystem:
     def __init__(self, move_speed=DEFAULT_CART_SPEED, sound_system=None, sound_dirs=None):
         self.move_speed = move_speed
-        self.cart = None   # RailCart
+        self.cart = None
 
         self.sound_system = sound_system
         self.sound_dirs = sound_dirs or CART_SOUND_SEARCH_DIRS
-        self._move_sound = None       # pygame.mixer.Sound
+        self._move_sound = None
         self._move_sound_missing_logged = False
         self._move_channel_volume = 0.0   
 
-    # ------------------------------------------------------------------
+
     def _find_move_sound_path(self):
         for directory in self.sound_dirs:
             for ext in SUPPORTED_SOUND_EXTENSIONS:
@@ -228,7 +228,7 @@ class RailsSystem:
         if vol <= 0.0 and channel.get_busy():
             channel.stop()
 
-    # ------------------------------------------------------------------
+
     def is_locked(self):
         return self.cart is not None
 
@@ -272,7 +272,7 @@ class RailsSystem:
             return None
         return self.cart.get_render_position()
 
-    # ------------------------------------------------------------------
+
     def update(self, dt, objects):
         self._update_move_sound(dt)
 
