@@ -89,7 +89,7 @@ class ExplosionSystem:
         self._raw_frames = None
         self._scaled_frame_cache = {}
 
-    # ------------------------------------------------------------------
+
     def detonate(self, tile_x, tile_y):
         tile_x, tile_y = int(tile_x), int(tile_y)
 
@@ -152,7 +152,7 @@ class ExplosionSystem:
         if not self._pending_chain and not self.effects and not self.scorched:
             self._chain_scheduled.clear()
 
-    # ------------------------------------------------------------------
+
     def get_darken_factor(self, tile_x, tile_y):
         tile = self.scorched.get((int(tile_x), int(tile_y)))
         if tile is None:
@@ -176,7 +176,7 @@ class ExplosionSystem:
         self.effects.clear()
         self.scorched.clear()
 
-    # ------------------------------------------------------------------
+
     def _find_frame_paths(self):
         if self._frame_paths is not None:
             return self._frame_paths
@@ -219,7 +219,7 @@ class ExplosionSystem:
         frames = []
         for path in paths:
             try:
-                frames.append(pygame.image.load(path).convert_alpha())
+                frames.append(pygame.image.load(path))
             except Exception as e:
                 print(f"Explosion system: failed to load explosion texture from {path}: {e}")
 
@@ -259,7 +259,7 @@ class ExplosionSystem:
         self._boom_sound = None
         self._boom_sound_missing = False
 
-    # ------------------------------------------------------------------
+
     def render(self, screen, world_to_screen_fn, pixels_per_tile, chunk_bounds=None):
         if not self.effects:
             return
@@ -345,7 +345,7 @@ class ExplosionSystem:
 
         return flash_alpha
 
-    # ------------------------------------------------------------------
+
     def _load_boom_sound(self):
         if self._boom_sound is not None:
             return self._boom_sound
@@ -427,7 +427,7 @@ class ExplosionSystem:
         channel.set_volume(min(1.0, volume))
         channel.play(sound)
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         if not self.effects and not self.scorched:
             return "no explosions"
