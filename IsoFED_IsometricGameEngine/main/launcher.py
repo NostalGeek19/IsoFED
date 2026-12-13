@@ -24,7 +24,7 @@ class LauncherApp:
 
         self._build_ui()
 
-    # ------------------------------------------------------------------
+
     def _build_ui(self):
         style = ttk.Style()
         try:
@@ -77,7 +77,7 @@ class LauncherApp:
                                       command=self._launch)
         self.launch_btn.pack(fill="x")
 
-    # ------------------------------------------------------------------
+
     def _randomize_seed(self):
         self.seed_var.set(str(random.randint(MIN_SEED, MAX_SEED)))
 
