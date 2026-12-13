@@ -363,7 +363,7 @@ textures/
 - [`numpy`](https://numpy.org/)
 
 ```bash
-pip install pygame numpy
+pip install pygame numpy moderngl glcontext
 ```
 
 Для запуска проекта "из коробки" не нужны никакие аудио- или графические ассеты.
