@@ -57,7 +57,7 @@ class SunSystem:
 
     def get_light_direction(self):
         progress = max(0.0, min(1.0, self._azimuth_progress()))
-        angle = math.pi * (1.0 - progress)  # east (0) -> west (pi)
+        angle = math.pi * (1.0 - progress)
         return math.cos(angle), math.sin(angle)
 
     def _keyframe_color_and_brightness(self):
