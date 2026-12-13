@@ -93,7 +93,7 @@ class FireSystem:
         self.sound_system = sound_system   
 
         self.fires = {}        
-        self.ash = {}           # (tile_x, tile_y) -> BurntGround
+        self.ash = {}
         self.time = 0.0         
 
         self.texture_dirs = texture_dirs or FIRE_TEXTURE_SEARCH_DIRS
@@ -107,7 +107,7 @@ class FireSystem:
         self._ignite_sound_missing = False
         self._ignite_channel = None
 
-    # ------------------------------------------------------------------
+
     def set_ignite_chance(self, chance):
         if chance > 1.0:
             chance /= 100.0
@@ -116,7 +116,7 @@ class FireSystem:
     def get_ignite_chance(self):
         return self.ignite_chance
 
-    # ------------------------------------------------------------------
+
     def is_burning_at(self, tile_x, tile_y):
         return (int(tile_x), int(tile_y)) in self.fires
 
@@ -147,7 +147,7 @@ class FireSystem:
         self.fires.clear()
         self.ash.clear()
 
-    # ------------------------------------------------------------------
+
     def try_ignite_from_lightning(self, tile_x, tile_y, tree_at_fn):
         key = (int(tile_x), int(tile_y))
         if key in self.fires or key in self.ash:
@@ -176,7 +176,7 @@ class FireSystem:
         self.fires[key] = BurningTree(key[0], key[1], burn_duration, spread_delay, phase)
         self._play_ignite_sound(key[0], key[1])
 
-    # ------------------------------------------------------------------
+
     def _neighbors(self, tile_x, tile_y):
         r = self.spread_radius
         for dx in range(-r, r + 1):
@@ -225,7 +225,7 @@ class FireSystem:
         for key in regrown:
             del self.ash[key]
 
-    # ------------------------------------------------------------------
+
     def get_light_boost(self, world_x, world_y):
         if not self.fires:
             return (0.0, 0.0, 0.0)
@@ -250,7 +250,7 @@ class FireSystem:
 
         return (total_r, total_g, total_b)
 
-    # ------------------------------------------------------------------
+
     def _find_frame_paths(self):
         if self._frame_paths is not None:
             return self._frame_paths
@@ -293,7 +293,7 @@ class FireSystem:
         frames = []
         for path in paths:
             try:
-                frames.append(pygame.image.load(path).convert_alpha())
+                frames.append(pygame.image.load(path))
             except Exception as e:
                 print(f"Fire system: failed to load fire texture from {path}: {e}")
 
@@ -332,7 +332,7 @@ class FireSystem:
         self._ignite_sound = None
         self._ignite_sound_missing = False
 
-    # ------------------------------------------------------------------
+
     def _load_ignite_sound(self):
         if self._ignite_sound is not None:
             return self._ignite_sound
@@ -417,7 +417,7 @@ class FireSystem:
         channel.set_volume(min(1.0, volume))
         channel.play(sound)
 
-    # ------------------------------------------------------------------
+
     def render(self, screen, world_to_screen_fn, pixels_per_tile, chunk_bounds=None):
         if not self.fires:
             return
@@ -503,7 +503,7 @@ class FireSystem:
         rect = flame_surf.get_rect(midbottom=(screen_x, base_y))
         screen.blit(flame_surf, rect, special_flags=pygame.BLEND_RGBA_ADD)
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         if not self.fires and not self.ash:
             return "no fires"
