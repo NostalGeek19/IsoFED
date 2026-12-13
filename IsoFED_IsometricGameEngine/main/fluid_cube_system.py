@@ -19,7 +19,7 @@ class FluidCubeSystem:
 
     def __init__(self, seed=None, on_tile_changed=None):
         self.rng = random.Random(seed)
-        # (tile_x, tile_y, level) -> dict(kind, age, spread_timer, contained, evaporate_at)
+
         self.tiles = {}
         
         self.on_tile_changed = on_tile_changed
@@ -28,7 +28,7 @@ class FluidCubeSystem:
         if self.on_tile_changed is not None:
             self.on_tile_changed(tile_x, tile_y)
 
-    # ------------------------------------------------------------------
+
     def pour(self, objects, tile_x, tile_y, kind):
         if kind not in _KIND_TO_TYPE:
             return False
@@ -75,7 +75,7 @@ class FluidCubeSystem:
     def count(self):
         return len(self.tiles)
 
-    # ------------------------------------------------------------------
+
     def update(self, dt, objects):
         if not self.tiles:
             return
@@ -89,7 +89,7 @@ class FluidCubeSystem:
 
         for cell, state in list(self.tiles.items()):
             if cell not in self.tiles:
-                continue   # consumed by a reaction above
+                continue
 
             if cell not in checked_regions:
                 contained, region = self._check_containment(objects, cell)
@@ -121,7 +121,7 @@ class FluidCubeSystem:
         for cell in to_evaporate:
             self._remove_fluid(objects, cell)
 
-    # ------------------------------------------------------------------
+
     def _check_containment(self, objects, start):
         visited = {start}
         frontier = [start]
@@ -155,7 +155,7 @@ class FluidCubeSystem:
         obj_type, _mirrored = entry
         return objects.get_fluid_kind(obj_type) is None
 
-    # ------------------------------------------------------------------
+
     def _try_spread(self, objects, cell, state):
         tx, ty, level = cell
         fill = objects.get_fill(tx, ty, level)
@@ -165,7 +165,7 @@ class FluidCubeSystem:
         kind = state['kind']
         obj_type = _KIND_TO_TYPE[kind]
 
-        targets = []   # ((nx, ny, level), already_exists)
+        targets = []
         for dx, dy in _NEIGHBOR_OFFSETS:
             nx, ny = tx + dx, ty + dy
             neighbor_height = objects.get_stack_height(nx, ny)
@@ -176,7 +176,7 @@ class FluidCubeSystem:
             if top_fluid_kind == kind:
                 neighbor_level = neighbor_height - 1
                 if neighbor_level > level:
-                    continue   # that puddle is genuinely higher up than us
+                    continue
                 neighbor_cell = (nx, ny, neighbor_level)
                 if neighbor_cell in self.tiles and objects.get_fill(nx, ny, neighbor_level) < fill - 0.05:
                     targets.append((neighbor_cell, True))
@@ -213,7 +213,7 @@ class FluidCubeSystem:
         fill -= share
         objects.set_fill(tx, ty, level, fill)
 
-    # ------------------------------------------------------------------
+
     def _remove_fluid(self, objects, cell):
         state = self.tiles.pop(cell, None)
         if state is None:
@@ -252,7 +252,7 @@ class FluidCubeSystem:
                 objects.place_object_at(tx, ty, obj_type=REACTION_PRODUCT, mirrored=False, level=level)
                 self._notify(tx, ty)
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         if not self.tiles:
             return "no fluids"
