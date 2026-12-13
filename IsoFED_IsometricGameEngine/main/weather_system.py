@@ -225,7 +225,7 @@ class WeatherSystem:
         if self.intensity <= 0.0:
             return
 
-        active = int(self.MAX_DROPS * self.intensity * self.density)
+        active = min(self.MAX_DROPS, int(self.MAX_DROPS * self.intensity * self.density))
         if active == 0:
             return
 
@@ -319,7 +319,7 @@ class WeatherSystem:
 
             travel_time = self.rng.uniform(0.3, 0.9)
             self.drops_x[i] = x - self.drops_vx[i] * travel_time
-        else:  # KIND_RAIN
+        else:
             self.drops_vy[i] = self.rng.uniform(*self.RAIN_VY)
             self.drops_vx[i] = 0.0
             self.drops_size[i] = self.rng.uniform(*self.RAIN_SIZE)
@@ -357,10 +357,18 @@ class WeatherSystem:
             for c in range(3)
         )
         overlay_alpha = int(70 * self.intensity)
+        if hasattr(screen, 'set_polygon_clip'):
+            screen.set_polygon_clip(self.area_polygon)
+            try:
+                self._render_gpu(screen, tint, overlay_alpha)
+            finally:
+                screen.set_polygon_clip()
+                screen.set_clip(previous_clip)
+            return
         self._overlay_surface.fill((*tint, overlay_alpha))
 
         self._drops_surface.fill((0, 0, 0, 0))
-        active = int(self.MAX_DROPS * self.intensity * self.density)
+        active = min(self.MAX_DROPS, int(self.MAX_DROPS * self.intensity * self.density))
         kinds = self.drops_kind[:active]
         xs = self.drops_x[:active]
         ys_raw = self.drops_y[:active]
@@ -416,7 +424,7 @@ class WeatherSystem:
                 radius_y = radius_x * 0.35
                 rect = (x - radius_x, y - radius_y, radius_x * 2, radius_y * 2)
                 pygame.draw.ellipse(self._splash_surface, (*self.SAND_COLOR[:3], alpha), rect, 1)
-            else:  # KIND_RAIN
+            else:
                 radius_x = 3.0 + progress * 7.0
                 radius_y = radius_x * 0.45  
                 alpha = int(190 * (1.0 - progress))
@@ -432,11 +440,43 @@ class WeatherSystem:
             self._drops_surface.blit(self._mask_surface, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
             self._splash_surface.blit(self._mask_surface, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
 
+        if hasattr(screen, "invalidate"):
+            for surface in (self._overlay_surface, self._drops_surface, self._splash_surface):
+                screen.invalidate(surface)
         screen.blit(self._overlay_surface, (0, 0))
         screen.blit(self._drops_surface, (0, 0))
         screen.blit(self._splash_surface, (0, 0))
 
         screen.set_clip(previous_clip)
+
+    def _render_gpu(self, screen, tint, alpha):
+        screen.rect((*tint, alpha), (self.area_x, self.area_y, self.area_w, self.area_h))
+        active = min(self.MAX_DROPS, int(self.MAX_DROPS * self.intensity * self.density))
+        for i in range(active):
+            x, y = self.drops_x[i], self.drops_y[i]
+            size = self.drops_size[i]
+            kind = self.drops_kind[i]
+            if kind == KIND_RAIN:
+                y -= self.RAIN_RENDER_OFFSET_Y
+                screen.line(self.RAIN_COLOR, (x,y), (x,y+size), 1)
+            elif kind == KIND_SNOW:
+                screen.circle(self.SNOW_COLOR, (int(x), int(y-self.SNOW_RENDER_OFFSET_Y)), max(1,int(size)))
+            else:
+                y -= self.SAND_RENDER_OFFSET_Y
+                direction = 1 if self.drops_vx[i] >= 0 else -1
+                screen.line(self.SAND_COLOR, (x,y), (x-direction*size,y-size*.15), 2)
+        for i in np.nonzero(self.splash_age < self.SPLASH_LIFETIME)[0]:
+            progress = self.splash_age[i] / self.SPLASH_LIFETIME
+            x,y = self.splash_x[i],self.splash_y[i]
+            kind = self.splash_kind[i]
+            if kind == KIND_SNOW:
+                screen.circle((255,255,255,int(200*(1-progress))), (int(x),int(y)), max(1,int(2+progress*1.5)))
+            else:
+                sand = kind == KIND_SAND
+                rx = 4+progress*10 if sand else 3+progress*7
+                ry = rx*(.35 if sand else .45)
+                color = (*self.SAND_COLOR[:3],int(150*(1-progress))) if sand else (210,225,240,int(190*(1-progress)))
+                screen.ellipse(color,(x-rx,y-ry,2*rx,2*ry),1)
 
     def get_status_text(self):
         if self.intensity <= 0.01:
