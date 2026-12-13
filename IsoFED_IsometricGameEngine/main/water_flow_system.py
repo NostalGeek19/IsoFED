@@ -34,14 +34,14 @@ class WaterFlowSystem:
         self.tint_strength = tint_strength
         self.chain_threshold = chain_threshold
 
-    # ------------------------------------------------------------------
+
     def set_fill_speed(self, fill_speed):
         self.fill_speed = max(0.0001, fill_speed)
 
     def get_fill_speed(self):
         return self.fill_speed
 
-    # ------------------------------------------------------------------
+
     def update(self, dt, water_neighbor_fn):
         holes = self.digging.holes
         if not holes:
@@ -95,7 +95,7 @@ class WaterFlowSystem:
                 count += 1
         return count
 
-    # ------------------------------------------------------------------
+
     def get_water_color(self, tile_x, tile_y):
         hole = self.digging.holes.get((int(tile_x), int(tile_y)))
         if hole is None or hole.water_level <= 0.0:
@@ -107,7 +107,7 @@ class WaterFlowSystem:
         hole = self.digging.holes.get((int(tile_x), int(tile_y)))
         return hole is not None and hole.water_level >= 1.0
 
-    # ------------------------------------------------------------------
+
     def get_status_text(self):
         holes = self.digging.holes
         if not holes:
