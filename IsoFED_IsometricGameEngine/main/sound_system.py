@@ -87,7 +87,7 @@ class SoundSystem:
         self._next_channel_index = 0
         self._effect_channels = []
         self._effect_channel_cursor = 0
-        self._dedicated_channels = {}   # key -> Channel
+        self._dedicated_channels = {}
 
 
         self._active_chunk_bounds = None
@@ -137,7 +137,7 @@ class SoundSystem:
                 continue
             freq = rng.uniform(*freq_range)
             t = np.arange(length) / self.SAMPLE_RATE
-            envelope = np.sin(math.pi * t / dur) ** 2  # smooth fade-in/fade-out
+            envelope = np.sin(math.pi * t / dur) ** 2
             chirp = np.sin(2 * math.pi * freq * t) * envelope * 0.35
             out[start:start + length] += chirp.astype(np.float32)
         return out
@@ -175,7 +175,7 @@ class SoundSystem:
         return generators[category]()
 
     def _build_all_sounds(self):
-        dur = 6.0  # duration of the substitute procedural sound and weather sounds
+        dur = 6.0
         overlap = int(self.SAMPLE_RATE * 0.5)
 
 
@@ -244,7 +244,7 @@ class SoundSystem:
     def get_master_volume(self):
         return self.master_volume
 
-    # ------------------------------------------------------------------
+
     def play_one_shot(self, sound, volume=1.0):
         if not self.enabled or sound is None or not self._effect_channels:
             return None
