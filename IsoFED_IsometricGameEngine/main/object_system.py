@@ -433,6 +433,15 @@ class ObjectSystem:
     def get_preview_texture(self, obj_type, width_px):
         return self._get_scaled(obj_type, width_px)
 
+    def get_lod_sprite(self, obj_type, pixels_per_tile, mirrored, rotation_fn=None, fill=1.0):
+        info = OBJECT_TYPES.get(obj_type, {})
+        width = max(2, int(round(pixels_per_tile * info.get('width_scale', 1.0))))
+        flip = bool(rotation_fn(obj_type, mirrored)) if rotation_fn is not None else False
+        sprite = self._get_oriented(obj_type, width, bool(mirrored) != flip)
+        if sprite is not None and fill < 0.999:
+            sprite = self._get_squashed(sprite, fill)
+        return sprite, info.get('level_height_scale', 0.5)
+
     def get_type_ids(self):
         return list(OBJECT_TYPES.keys())
 
@@ -612,8 +621,9 @@ class ObjectSystem:
         half_tile = pixels_per_tile / 2
         quarter_tile = half_tile / 2
 
+        overhang = pixels_per_tile * (1.25 + 0.5 * max(stack.keys()))
         if not (-half_tile * 2 <= screen_x <= screen_w + half_tile * 2 and
-                -half_tile * 6 <= screen_y <= screen_h + half_tile * 4):
+                -half_tile * 6 <= screen_y <= screen_h + overhang):
             return
 
         light_color = light_fn(tile_x, tile_y) if light_fn is not None else None
