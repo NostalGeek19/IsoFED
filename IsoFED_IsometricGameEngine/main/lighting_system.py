@@ -48,6 +48,14 @@ class LightingSystem:
         return len(self.lights)
 
     def prepare_render(self, occupied=None):
+        if not self.lights:
+            self._render_buckets = None
+            self._geometry.clear()
+            self._frame_boost.clear()
+            self._layout = None
+            self._occupancy = None
+            self.cache_hits = self.cache_misses = 0
+            return
 
         occupancy = frozenset(occupied) if occupied is not None else None
         if occupancy is None or occupancy != self._occupancy:
