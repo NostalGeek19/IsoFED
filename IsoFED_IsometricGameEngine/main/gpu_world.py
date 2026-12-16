@@ -2,6 +2,7 @@ import pygame
 import numpy as np
 import time
 import struct
+from collections import OrderedDict
 
 class Tinted:
     def __init__(self, surface, color):
@@ -24,17 +25,43 @@ class WorldGPU:
             out vec2 v_uv; out vec4 v_tint; uniform vec2 size;
             void main(){gl_Position=vec4(pos.x/size.x*2.-1.,1.-pos.y/size.y*2.,0.,1.);v_uv=uv;v_tint=tint;}
         ''', fragment_shader='''#version 330
-            uniform sampler2D atlas; uniform vec4 edges[4]; uniform int edge_count; uniform vec2 size; in vec2 v_uv; in vec4 v_tint; out vec4 color;
-            void main(){vec2 p=vec2(gl_FragCoord.x,size.y-gl_FragCoord.y); for(int i=0;i<edge_count;i++){if(dot(edges[i].xy,p)+edges[i].z<0.) discard;} color=texture(atlas,v_uv)*v_tint;}
+            uniform sampler2D atlas; uniform vec4 edges[4]; uniform int edge_count; uniform vec2 size;
+            uniform int preview_mode; uniform float preview_tile_px;
+            uniform vec2 preview_center; uniform float preview_half_chunk;
+            in vec2 v_uv; in vec4 v_tint; out vec4 color;
+            void main(){
+                vec2 p=vec2(gl_FragCoord.x,size.y-gl_FragCoord.y);
+                for(int i=0;i<edge_count;i++){if(dot(edges[i].xy,p)+edges[i].z<0.) discard;}
+                if(preview_mode!=0){
+                    vec2 delta=(p-preview_center)/max(1.0,preview_tile_px);
+                    vec2 tile_delta=vec2(delta.x+2.0*delta.y,-delta.x+2.0*delta.y);
+                    float dist=length(max(abs(tile_delta)-vec2(preview_half_chunk),vec2(0.0)));
+                    float fade=smoothstep(0.0,12.0,dist);
+                    vec2 atlas_px=vec2(textureSize(atlas,0));
+                    vec2 texel=v_uv*atlas_px-0.5;
+                    vec2 f=fract(texel);
+                    vec2 sharp=smoothstep(vec2(0.28),vec2(0.72),f);
+                    vec2 uv=(floor(texel)+0.5+mix(sharp,f,mix(0.15,0.85,fade)))/atlas_px;
+                    color=texture(atlas,uv)*v_tint;
+                    color.rgb*=mix(1.0,0.92,fade);
+                }else{
+                    color=texture(atlas,v_uv)*v_tint;
+                }
+            }
         ''')
         self.program['size'].value = size
         self.program['atlas'].value = 0
         self.program['edge_count'].value = 0
+        self.program['preview_mode'].value = 0
+        self.program['preview_tile_px'].value = 1.0
+        self.program['preview_center'].value = (0.0, 0.0)
+        self.program['preview_half_chunk'].value = 8.0
         self.buffer = self.ctx.buffer(reserve=32*6*4096, dynamic=True)
         self.vao = self.ctx.vertex_array(self.program, [(self.buffer,'2f 2f 4f','pos','uv','tint')])
         self.vertices = bytearray(32*6*4096)
         self.vertex_count = 0
         self._pack_vertex = struct.Struct("=8f").pack_into
+        self._pack_quad = struct.Struct("=48f").pack_into
         self.cache = {}
         self.white = pygame.Surface((1,1), pygame.SRCALPHA); self.white.fill((255,255,255,255))
         self._reset_atlas()
@@ -65,22 +92,45 @@ class WorldGPU:
         for p,t in zip(points,uv):
             self._pack_vertex(self.vertices, self.vertex_count*32, *p, *t, *color)
             self.vertex_count += 1
+    def _quad(self, x, y, w, h, u, v, U, V, color):
+        if self.vertex_count + 6 > 6*4096:
+            self.flush()
+        X, Y = x+w, y+h
+        self._pack_quad(self.vertices, self.vertex_count*32,
+                        x,y,u,v,*color, X,y,U,v,*color, X,Y,U,V,*color,
+                        x,y,u,v,*color, X,Y,U,V,*color, x,Y,u,V,*color)
+        self.vertex_count += 6
+
+    def _blit_sprite(self, source, dest, w, h, tint):
+        x,y=int(dest[0]),int(dest[1])
+        u,v,U,V=self._region(source)
+        alpha=source.get_alpha()
+        color=(tint[0]/255, tint[1]/255, tint[2]/255, 1.0 if alpha is None else alpha/255)
+        self._quad(x,y,w,h,u,v,U,V,color)
+        return pygame.Rect(x,y,w,h)
+
     def blit(self, source, dest):
         tint=(255,255,255)
         if isinstance(source,Tinted): source,tint=source.surface,source.color
         w,h=source.get_size()
         if not w or not h: return pygame.Rect(0,0,0,0)
-        x,y=int(dest[0]),int(dest[1]); u,v,U,V=self._region(source)
-        alpha=source.get_alpha(); alpha=255 if alpha is None else alpha
-        self._emit([(x,y),(x+w,y),(x+w,y+h),(x,y),(x+w,y+h),(x,y+h)],[(u,v),(U,v),(U,V),(u,v),(U,V),(u,V)],tuple(c/255 for c in (*tint,alpha)))
-        return pygame.Rect(x,y,w,h)
+        return self._blit_sprite(source,dest,w,h,tint)
     def polygon(self,color,points,width=0):
         if width:
             self._raster('polygon',color,points,width); return
         u,v,U,V=self._region(self.white); uv=((u+U)/2,(v+V)/2)
         rgba=tuple(color) if len(color)==4 else (*color,255)
-        for i in range(1,len(points)-1):
-            self._emit([points[0],points[i],points[i+1]],[uv]*3,tuple(c/255 for c in rgba))
+        tint=tuple(c/255 for c in rgba)
+        if len(points)==4:
+            if self.vertex_count+6>6*4096: self.flush()
+            a,b,c,d=points
+            self._pack_quad(self.vertices,self.vertex_count*32,
+                            *a,*uv,*tint,*b,*uv,*tint,*c,*uv,*tint,
+                            *a,*uv,*tint,*c,*uv,*tint,*d,*uv,*tint)
+            self.vertex_count+=6
+        else:
+            for i in range(1,len(points)-1):
+                self._emit([points[0],points[i],points[i+1]],[uv]*3,tint)
     def _raster(self,kind,color,points,width=0):
         xs,ys=zip(*points); x,y=int(min(xs))-width-2,int(min(ys))-width-2
         w,h=int(max(xs))-x+width+3,int(max(ys))-y+width+3
@@ -104,6 +154,10 @@ class DirectGPU(WorldGPU):
         self.clip=pygame.Rect((0,0),size)
         self.mode=0
         self.large={}
+        self._preview_atlas = None
+        self._preview_regions = OrderedDict()
+        self._preview_slots = []
+        self._preview_size = None
     def begin(self,color):
         self.vertex_count = 0; self.uploads=self.draws=0
         self.ctx.screen.use(); self.ctx.viewport=(0,0,*self.size)
@@ -155,11 +209,106 @@ class DirectGPU(WorldGPU):
             tex.write(pygame.image.tobytes(raw,'RGBA')); self.uploads+=1
             x,y=dest[0],dest[1]; a=raw.get_alpha(); a=255 if a is None else a
             tint=source.color if isinstance(source,Tinted) else (255,255,255)
-            self._emit([(x,y),(x+w,y),(x+w,y+h),(x,y),(x+w,y+h),(x,y+h)],[(0,0),(1,0),(1,1),(0,0),(1,1),(0,1)],tuple(c/255 for c in (*tint,a)))
+            self._quad(x,y,w,h,0,0,1,1,tuple(c/255 for c in (*tint,a)))
             self.buffer.write(memoryview(self.vertices)[:self.vertex_count*32]); tex.use(0); self.vao.render(self.gl.TRIANGLES,vertices=self.vertex_count); self.vertex_count = 0; self.draws+=1
             result=pygame.Rect(x,y,w,h)
-        else: result=super().blit(source,dest)
+        else: result=self._blit_sprite(raw,dest,w,h,source.color if isinstance(source,Tinted) else (255,255,255))
         self._blend(0); return result
+    def _flush_previews(self):
+        if not self.vertex_count:
+            return
+        self.buffer.write(memoryview(self.vertices)[:self.vertex_count*32])
+        self._preview_atlas.use(0)
+        self.vao.render(self.gl.TRIANGLES, vertices=self.vertex_count)
+        self.vertex_count = 0
+        self.draws += 1
+
+    def _ensure_preview_atlas(self, dimensions):
+        w, h = dimensions
+        side = min(4096 if w > 512 else 2048, self.atlas_size)
+        if self._preview_atlas is None or self._preview_size != dimensions:
+            if self._preview_atlas is not None:
+                self._preview_atlas.release()
+            self._preview_atlas = self.ctx.texture((side, side), 4)
+            self._preview_atlas.filter = (self.gl.LINEAR, self.gl.LINEAR)
+            self._preview_atlas.repeat_x = self._preview_atlas.repeat_y = False
+            self._preview_size = dimensions
+            self._preview_regions.clear()
+            self._preview_slots = [(x, y) for y in range(0, side-h+1, h)
+                                   for x in range(0, side-w+1, w)]
+        return side
+
+    @staticmethod
+    def _preview_bounds(image):
+        w,h = image.get_size()
+        bounds = image.get_bounding_rect(min_alpha=1)
+        if not bounds.width or not bounds.height:
+            return 0,0,w,h
+        return (max(0,bounds.left-2), max(0,bounds.top-2),
+                min(w,bounds.right+2), min(h,bounds.bottom+2))
+
+    def release_chunk_preview(self, image):
+        region = self._preview_regions.pop(id(image), None)
+        if region is not None:
+            self._preview_slots.append(region[1])
+
+    def preload_chunk_preview(self, image):
+        if id(image) in self._preview_regions:
+            return
+        w,h = image.get_size()
+        self._ensure_preview_atlas((w,h))
+        if not self._preview_slots:
+            return
+        ax,ay = self._preview_slots.pop()
+        self._preview_atlas.write(pygame.image.tobytes(image, 'RGBA'),
+                                  viewport=(ax,ay,w,h), alignment=1)
+        self._preview_regions[id(image)] = (image,(ax,ay),self._preview_bounds(image))
+        self.uploads += 1
+
+    def draw_chunk_previews(self, items, pixels_per_tile, active_center, chunk_size):
+        if not items:
+            return
+        self.flush()
+        self._blend(0)
+        self.program['edge_count'].value = 0
+        dimensions = items[0][0].get_size()
+        w,h = dimensions
+        side = self._ensure_preview_atlas(dimensions)
+        if not self._preview_slots and not self._preview_regions:
+            return
+        self.program['preview_tile_px'].value = float(pixels_per_tile)
+        self.program['preview_center'].value = tuple(map(float, active_center))
+        self.program['preview_half_chunk'].value = float(chunk_size) / 2.0
+        self.program['preview_mode'].value = 1
+        pending = set()
+        for image, x, y, width, height, tint, alpha in items:
+            key = id(image)
+            region = self._preview_regions.get(key)
+            if region is None:
+                if self._preview_slots:
+                    ax, ay = self._preview_slots.pop()
+                else:
+                    evicted = next(iter(self._preview_regions))
+                    if evicted in pending:
+                        self._flush_previews()
+                        pending.clear()
+                    _, (ax, ay), _ = self._preview_regions.pop(evicted)
+                self._preview_atlas.write(pygame.image.tobytes(image, 'RGBA'),
+                                          viewport=(ax, ay, w, h), alignment=1)
+                self.uploads += 1
+                bounds = self._preview_bounds(image)
+                self._preview_regions[key] = (image, (ax, ay), bounds)
+            else:
+                _, (ax, ay), bounds = region
+                self._preview_regions.move_to_end(key)
+            l,t,r,b = bounds
+            u,v,U,V = (ax+l)/side,(ay+t)/side,(ax+r)/side,(ay+b)/side
+            self._quad(x+l*width/w, y+t*height/h, (r-l)*width/w, (b-t)*height/h,
+                       u,v,U,V,tuple(c/255 for c in (*tint, alpha)))
+            pending.add(key)
+        self._flush_previews()
+        self.program['preview_mode'].value = 0
+
     def blit_fluid(self, source, x, bottom, height, tint):
 
         self._blend(0)
@@ -170,9 +319,7 @@ class DirectGPU(WorldGPU):
         x, y = r.topleft
         u,v,U,V = self._region(source)
         alpha = source.get_alpha()
-        self._emit([(x,y),(x+w,y),(x+w,y+height),(x,y),(x+w,y+height),(x,y+height)],
-                   [(u,v),(U,v),(U,V),(u,v),(U,V),(u,V)],
-                   tuple(c/255 for c in (*tint, 255 if alpha is None else alpha)))
+        self._quad(x,y,w,height,u,v,U,V,tuple(c/255 for c in (*tint, 255 if alpha is None else alpha)))
 
     def polygon(self,color,points,width=0):
         if width:
