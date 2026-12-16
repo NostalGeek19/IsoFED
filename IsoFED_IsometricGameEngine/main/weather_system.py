@@ -339,14 +339,13 @@ class WeatherSystem:
             return 1.0, 0.0, 0.0
         return w_rain / total, w_snow / total, w_sand / total
 
-    def render(self, screen):
+    def render(self, screen, global_overlay=False):
         if self.intensity <= 0.01:
             return
 
         area_rect = pygame.Rect(int(self.area_x), int(self.area_y), int(self.area_w), int(self.area_h))
 
         previous_clip = screen.get_clip()
-        screen.set_clip(area_rect)
 
         w_rain, w_snow, w_sand = self._biome_weights()
         rain_tint = (20, 25, 35)
@@ -358,13 +357,17 @@ class WeatherSystem:
         )
         overlay_alpha = int(70 * self.intensity)
         if hasattr(screen, 'set_polygon_clip'):
+            if global_overlay:
+                screen.rect((*tint, overlay_alpha), (0, 0, *screen.get_size()))
+            screen.set_clip(area_rect)
             screen.set_polygon_clip(self.area_polygon)
             try:
-                self._render_gpu(screen, tint, overlay_alpha)
+                self._render_gpu(screen, tint, overlay_alpha, draw_overlay=not global_overlay)
             finally:
                 screen.set_polygon_clip()
                 screen.set_clip(previous_clip)
             return
+        screen.set_clip(area_rect)
         self._overlay_surface.fill((*tint, overlay_alpha))
 
         self._drops_surface.fill((0, 0, 0, 0))
@@ -449,8 +452,9 @@ class WeatherSystem:
 
         screen.set_clip(previous_clip)
 
-    def _render_gpu(self, screen, tint, alpha):
-        screen.rect((*tint, alpha), (self.area_x, self.area_y, self.area_w, self.area_h))
+    def _render_gpu(self, screen, tint, alpha, draw_overlay=True):
+        if draw_overlay:
+            screen.rect((*tint, alpha), (self.area_x, self.area_y, self.area_w, self.area_h))
         active = min(self.MAX_DROPS, int(self.MAX_DROPS * self.intensity * self.density))
         for i in range(active):
             x, y = self.drops_x[i], self.drops_y[i]
