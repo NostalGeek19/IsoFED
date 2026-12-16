@@ -29,6 +29,8 @@ class SunSystem:
         self.paused = False
 
         self._glow_cache = {}
+        self._ambient_time = None
+        self._ambient = None
 
 
     def update(self, dt_seconds):
@@ -76,7 +78,10 @@ class SunSystem:
         return frames[-1][1], frames[-1][2]
 
     def get_ambient_tint(self):
-        return self._keyframe_color_and_brightness()
+        if self._ambient_time != self.time_of_day:
+            self._ambient = self._keyframe_color_and_brightness()
+            self._ambient_time = self.time_of_day
+        return self._ambient
 
     def apply_tint(self, color):
         tint_color, brightness = self.get_ambient_tint()
